@@ -14,9 +14,9 @@
 namespace {
 
 // Minimal bgfx callback: everything is a stub except screenShot, which encodes
-// the BGRA backbuffer to a PNG through bimg.
+// the backbuffer to a PNG through bimg.
 struct ShotCallback : public bgfx::CallbackI {
-    virtual ~ShotCallback() {}
+    bool saved = false;
 
     void fatal(const char* /*_filePath*/, uint16_t /*_line*/, bgfx::Fatal::Enum /*_code*/, const char* _str) override {
         std::fprintf(stderr, "bgfx FATAL: %s\n", _str);
@@ -31,14 +31,19 @@ struct ShotCallback : public bgfx::CallbackI {
     void cacheWrite(uint64_t, const void*, uint32_t) override {}
 
     void screenShot(const char* _filePath, uint32_t _width, uint32_t _height, uint32_t _pitch,
-                    bgfx::TextureFormat::Enum /*_format*/, const void* _data, uint32_t /*_size*/,
+                    bgfx::TextureFormat::Enum format, const void* _data, uint32_t /*_size*/,
                     bool _yflip) override {
         bx::FileWriter writer;
         bx::Error err;
         if (writer.open(bx::FilePath(_filePath), false, &err)) {
-            // Screenshot data is documented as always 4-byte BGRA.
-            bimg::imageWritePng(&writer, _width, _height, _pitch, _data, bimg::TextureFormat::BGRA8, _yflip, &err);
+            const auto bytes = bimg::imageWritePng(&writer, _width, _height, _pitch, _data,
+                                                   bimg::TextureFormat::Enum(format), _yflip, &err);
             writer.close();
+            if (!err.isOk() || bytes <= 0) {
+                std::fprintf(stderr, "shot: failed to encode or write %s\n", _filePath);
+                return;
+            }
+            saved = true;
             std::printf("shot: wrote %s (%ux%u)\n", _filePath, _width, _height);
             std::fflush(stdout);
         } else {
@@ -57,4 +62,5 @@ ShotCallback s_cb;
 
 namespace shot {
 bgfx::CallbackI* callback() { return &s_cb; }
+bool saved() { return s_cb.saved; }
 }

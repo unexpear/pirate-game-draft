@@ -5,30 +5,71 @@ set(CMAKE_CXX_STANDARD 20) # bgfx/bx headers use C++20 features (designated init
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# The self-test runner is dependency-free; the windowed app pulls in the
-# SDL3/bgfx/imgui submodules. CI builds only the runner (no submodules, no
-# graphics), so this switch lets it skip the whole app subtree.
-option(SEA_TRIAL_BUILD_APP "Build the windowed app (SDL3 + bgfx + Dear ImGui). OFF = self-test runner only." ON)
+# All test runners work from a checkout without the graphics submodules.
+option(SEA_TRIAL_BUILD_APP "Build the windowed app (SDL3 + bgfx + Dear ImGui). OFF = tests only." ON)
 
-# --- Milestone 0, part 1: self-test runner (pure logic, no dependencies) ---
-add_executable(sea_trial_selftest
+# Ship physics, terrain and scenery are shared by the game and its headless tests.
+add_library(sea_trial_world STATIC
+    src/port.cpp
+    src/duel.cpp
+    src/harbor.cpp
+    src/island_terrain.cpp
     src/ship_model.cpp
-    src/self_test.cpp
+    src/paint.cpp
+    src/paint_layers.cpp
+    src/layer_raster.cpp
+    src/cloth_art.cpp
+    src/town.cpp
 )
-target_include_directories(sea_trial_selftest PRIVATE src)
-
-if(MSVC)
-    target_compile_options(sea_trial_selftest PRIVATE /W4 /permissive-)
-else()
-    target_compile_options(sea_trial_selftest PRIVATE -Wall -Wextra)
-endif()
+target_include_directories(sea_trial_world PUBLIC src)
+set(trial_targets sea_trial_world)
+foreach(name town harbor duel port voyage ribs rigging handling lofting plank paint stability lettering ink
+             layers raster clipboard transform retained overhang alignment group_copy group_save group_edit group_order)
+    add_executable(sea_trial_${name}_test src/${name}_test.cpp)
+    target_link_libraries(sea_trial_${name}_test PRIVATE sea_trial_world)
+    list(APPEND trial_targets sea_trial_${name}_test)
+endforeach()
+add_executable(sea_trial_selftest src/self_test.cpp)
+target_link_libraries(sea_trial_selftest PRIVATE sea_trial_world)
+foreach(target ${trial_targets} sea_trial_selftest)
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(${target} PRIVATE -Wall -Wextra)
+    endif()
+endforeach()
 
 enable_testing()
+add_test(NAME brush_media COMMAND sea_trial_ink_test)
+add_test(NAME cloth_lettering COMMAND sea_trial_lettering_test)
+add_test(NAME hand_bent_planks COMMAND sea_trial_plank_test)
+add_test(NAME sail_and_flag_paint COMMAND sea_trial_paint_test)
+add_test(NAME cloth_layers COMMAND sea_trial_layers_test)
+add_test(NAME layer_raster COMMAND sea_trial_raster_test)
+add_test(NAME layer_clipboard COMMAND sea_trial_clipboard_test)
+add_test(NAME layer_transforms COMMAND sea_trial_transform_test)
+add_test(NAME retained_artwork COMMAND sea_trial_retained_test)
+add_test(NAME layer_edge_preview COMMAND sea_trial_overhang_test)
+add_test(NAME layer_alignment COMMAND sea_trial_alignment_test)
+add_test(NAME group_clipboard COMMAND sea_trial_group_copy_test)
+add_test(NAME group_persistence COMMAND sea_trial_group_save_test)
+add_test(NAME group_transforms COMMAND sea_trial_group_edit_test)
+add_test(NAME group_order COMMAND sea_trial_group_order_test)
+add_test(NAME capsize_and_flooding COMMAND sea_trial_stability_test)
+add_test(NAME design_tools COMMAND sea_trial_lofting_test)
+add_test(NAME frame_shapes COMMAND sea_trial_ribs_test)
+add_test(NAME custom_rig COMMAND sea_trial_rigging_test)
+add_test(NAME rig_and_hull_handling COMMAND sea_trial_handling_test)
+add_test(NAME construction_and_voyage COMMAND sea_trial_voyage_test)
+add_test(NAME port_walk COMMAND sea_trial_port_test)
+add_test(NAME patrol_encounter COMMAND sea_trial_duel_test)
 add_test(NAME model_spine COMMAND sea_trial_selftest)
+add_test(NAME town_layout COMMAND sea_trial_town_test)
+add_test(NAME harbor_navigation COMMAND sea_trial_harbor_test)
 
 # --- Milestone 0, part 2: the app window ---
 if(NOT SEA_TRIAL_BUILD_APP)
-    return() # self-test runner only; skip the submodule/graphics subtree
+    return()
 endif()
 
 # SDL3 is vendored as a pinned submodule (extern/SDL). Build it static and
@@ -39,6 +80,9 @@ set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(SDL_SHARED OFF CACHE BOOL "" FORCE)
 set(SDL_STATIC ON CACHE BOOL "" FORCE)
 add_subdirectory(extern/SDL EXCLUDE_FROM_ALL)
+add_executable(sea_trial_png_test src/paint_file_test.cpp)
+target_link_libraries(sea_trial_png_test PRIVATE sea_trial_world SDL3::SDL3-static)
+add_test(NAME png_roundtrip COMMAND sea_trial_png_test)
 
 # bgfx (with bx + bimg) is vendored via the bgfx.cmake wrapper submodule.
 # Tools ON: we need shaderc to compile the water shaders (bgfx_compile_shaders).
@@ -54,7 +98,14 @@ set(BGFX_SRC ${CMAKE_CURRENT_SOURCE_DIR}/extern/bgfx.cmake/bgfx)
 set(BGFX_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/extern/bgfx.cmake)
 add_executable(sea_trial
     src/main.cpp
-    src/ship_model.cpp
+    src/yard_ui.cpp
+    src/plank_ui.cpp
+    src/paint_ui.cpp
+    src/layer_panel.cpp
+    src/transform_ui.cpp
+    src/dye.cpp
+    src/paint_file.cpp
+    src/lettering.cpp
     src/ship_view.cpp
     src/water_gpu.cpp
     src/island_gpu.cpp
@@ -74,10 +125,17 @@ target_include_directories(sea_trial PRIVATE
     extern/imgui
     extern/bgfx.cmake/bimg/include
 )
-target_link_libraries(sea_trial PRIVATE SDL3::SDL3-static bgfx bx bimg)
+target_link_libraries(sea_trial PRIVATE sea_trial_world SDL3::SDL3-static bgfx bx bimg)
 
-# Compile shaders (D3D11 / dxbc profile) into headers via shaderc. The app
-# forces the D3D11 renderer so this single profile is enough.
+# Compile just the shader profile used by the window's renderer.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(SHADER_PROFILE spirv)
+    set(SHADER_DIR spirv)
+    target_compile_definitions(sea_trial PRIVATE SEA_TRIAL_VULKAN)
+else()
+    set(SHADER_PROFILE s_5_0)
+    set(SHADER_DIR dxbc)
+endif()
 include(${BGFX_ROOT}/cmake/bgfxToolUtils.cmake)
 set(SHADER_OUT ${CMAKE_CURRENT_BINARY_DIR}/shaders)
 set(SHADER_SRC ${CMAKE_CURRENT_SOURCE_DIR}/shaders)
@@ -90,8 +148,8 @@ function(sea_trial_shader type file outvar)
         VARYING_DEF ${VARYING}
         OUTPUT_DIR ${SHADER_OUT}
         OUT_FILES_VAR ${outvar}
-        INCLUDE_DIRS ${BGFX_SRC}/src
-        PROFILES s_5_0
+        INCLUDE_DIRS ${BGFX_SRC}/src ${SHADER_SRC}
+        PROFILES ${SHADER_PROFILE}
         AS_HEADERS
     )
     set(${outvar} ${${outvar}} PARENT_SCOPE)
@@ -99,15 +157,32 @@ endfunction()
 
 sea_trial_shader(VERTEX   vs_water.sc WATER_VS_OUT)
 sea_trial_shader(FRAGMENT fs_water.sc WATER_FS_OUT)
+sea_trial_shader(VERTEX   vs_town.sc TOWN_VS_OUT)
+sea_trial_shader(VERTEX   vs_town_shadow.sc TOWN_SHADOW_VS_OUT)
 sea_trial_shader(VERTEX   vs_mesh.sc  MESH_VS_OUT)
 sea_trial_shader(FRAGMENT fs_mesh.sc  MESH_FS_OUT)
+sea_trial_shader(VERTEX   vs_paint.sc PAINT_VS_OUT)
+sea_trial_shader(FRAGMENT fs_paint.sc PAINT_FS_OUT)
 sea_trial_shader(VERTEX   vs_terrain.sc TERRAIN_VS_OUT)
 sea_trial_shader(FRAGMENT fs_terrain.sc TERRAIN_FS_OUT)
 sea_trial_shader(VERTEX   vs_sky.sc SKY_VS_OUT)
 sea_trial_shader(FRAGMENT fs_sky.sc SKY_FS_OUT)
 sea_trial_shader(VERTEX   vs_shadow.sc SHADOW_VS_OUT)
 sea_trial_shader(FRAGMENT fs_shadow.sc SHADOW_FS_OUT)
-target_sources(sea_trial PRIVATE ${WATER_VS_OUT} ${WATER_FS_OUT} ${MESH_VS_OUT} ${MESH_FS_OUT}
+# shaderc's CMake wrapper tracks only the entry file and varying definitions.
+foreach(shader IN ITEMS ${WATER_FS_OUT} ${MESH_FS_OUT} ${TERRAIN_FS_OUT})
+    add_custom_command(OUTPUT ${shader} APPEND DEPENDS ${SHADER_SRC}/shadow_filter.sh)
+endforeach()
+target_sources(sea_trial PRIVATE ${TOWN_VS_OUT} ${TOWN_SHADOW_VS_OUT}
+               ${PAINT_VS_OUT} ${PAINT_FS_OUT}
+               ${WATER_VS_OUT} ${WATER_FS_OUT} ${MESH_VS_OUT} ${MESH_FS_OUT}
                ${TERRAIN_VS_OUT} ${TERRAIN_FS_OUT} ${SKY_VS_OUT} ${SKY_FS_OUT}
                ${SHADOW_VS_OUT} ${SHADOW_FS_OUT})
-target_include_directories(sea_trial PRIVATE ${SHADER_OUT})
+target_include_directories(sea_trial PRIVATE ${SHADER_OUT}/${SHADER_DIR})
+
+# Graphical smoke tests are opt-in so CTest still runs on a headless checkout.
+add_custom_target(check_shadows
+    COMMAND ${CMAKE_COMMAND} "-DGAME=$<TARGET_FILE:sea_trial>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/shadows.cmake"
+    DEPENDS sea_trial
+    VERBATIM
+)

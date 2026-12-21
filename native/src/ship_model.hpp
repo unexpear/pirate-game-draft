@@ -2,12 +2,15 @@
 //
 // Pure-logic port of the Three.js spike's model spine: ship generation,
 // weight-vs-buoyancy stats, validation, deterministic Gerstner sampling,
-// serialize/deserialize, and the 11 self-tests. No graphics, no external
-// libraries — this compiles with just a C++17 compiler.
+// serialize/deserialize, and model self-tests. No graphics, no external
+// libraries — this compiles with just a C++20 compiler.
 //
 // Public domain (The Unlicense). See ../../LICENSE.
 #pragma once
 
+#include "paint.hpp"
+#include <algorithm>
+#include <array>
 #include <string>
 #include <vector>
 
@@ -30,6 +33,8 @@ struct Piece {
     Vec3 position;
     Vec3 rotation;
     Vec3 bounds;
+    int strake = -1; // plank row counted up from the keel
+    int bay = -1;    // interval between adjacent frames, stern to bow
 };
 
 struct Bounds { double length = 0, width = 0, depth = 0, height = 0; };
@@ -38,8 +43,35 @@ struct Systems {
     int helm_count = 0;
     int sail_count = 0;
     int mast_count = 0;
-    int cannon_count = 0;
+    int cannon_count = 0; // gun stations per side
     double cargo_mass = 0;
+};
+
+// Three paired frame controls along the keel. U runs from stern (0) to bow
+// (1). The centre control is always the widest, keeping both ends fair.
+using BeamStations = std::array<double, 3>;
+inline constexpr BeamStations stationU{0.20, 0.4294278920805294, 0.75};
+inline constexpr BeamStations stationMin{0.50, 0.88, 0.40};
+inline constexpr BeamStations stationMax{0.87, 1.00, 0.85};
+// Sampled from sin(pi * u^0.82) at stationU, including its peak.
+inline constexpr BeamStations defaultStations{0.7442754325122939, 1.0, 0.6132540032661327};
+
+// Longitudinal positions are fractions of keel length measured from the
+// stern. A rig keeps its physical spar and yard dimensions through a resize.
+struct Rib {
+    double u, breadth, bilge;
+    bool operator==(const Rib&) const = default;
+};
+struct Mast {
+    double u, height, width;
+    bool operator==(const Mast&) const = default;
+};
+// An offset from the fair curve, in metres at mid-span. The two ends
+// always land on their frames. Twist biases the upper and lower seams.
+struct PlankBend {
+    int bay=0, strake=0, side=1;
+    double bow=0, twist=0;
+    bool operator==(const PlankBend&) const = default;
 };
 
 struct Ship {
@@ -51,9 +83,16 @@ struct Ship {
     Bounds bounds;
     Systems systems;
     std::vector<Piece> pieces;
+    BeamStations beamStations = defaultStations;
+    double bilge = 0.67;
+    std::vector<Rib> ribs{};   // empty uses the three-curve starter hull
+    std::vector<Mast> masts{}; // empty uses the starter rig
+    std::vector<PlankBend> bends{};
+    Paint paint{};
 };
 
 struct ShipConfig {
+    bool operator==(const ShipConfig&) const = default;
     std::string name = "Test Sloop";
     double length = 12;
     double width = 4;
@@ -63,13 +102,19 @@ struct ShipConfig {
     bool hasSail = true;
     int cannonCount = 2;
     double cargoMass = 0;
+    BeamStations beamStations = defaultStations;
+    double bilge = 0.67;
+    std::vector<Rib> ribs{};   // empty uses the three-curve starter hull
+    std::vector<Mast> masts{}; // empty uses the starter rig
+    std::vector<PlankBend> bends{};
+    Paint paint{};
 };
 
 struct Stats {
     int pieceCount = 0;
     int healthyPieces = 0;
-    double activeVolume = 0;
-    double maxVolume = 0;
+    double activeVolume = 0; // enclosed capacity after flooding (m^3)
+    double maxVolume = 0;    // intact volume from keel to deck (m^3)
     double hullMass = 0;
     double cargoMass = 0;
     double cannonMass = 0;
@@ -97,11 +142,16 @@ struct WaterSample { double height, slopeX, slopeZ; };
 
 // How the ship rides the water: vertical offset (heave) plus pitch (nose
 // up/down, about X) and heel (roll, about Z), derived from the wave surface at
-// the Tier-2 sample points and the ship's float margin.
+// the Tier-2 sample points and the loaded hull's equilibrium draft.
 struct FloatPose { double heaveY = 0, pitch = 0, heel = 0; };
 
 // A cannonball in flight (world space, metres / seconds).
-struct Projectile { double x = 0, y = 0, z = 0, vx = 0, vy = 0, vz = 0, life = 0; bool alive = true; };
+struct Projectile {
+    double x = 0, y = 0, z = 0, vx = 0, vy = 0, vz = 0, life = 0;
+    bool alive = true;
+    double stepSeconds = 0; // time flown this tick, including the last tick before expiry
+    bool chain = false;     // chain shot damages the rig alone
+};
 
 constexpr double GRAVITY = 9.8;
 
@@ -114,13 +164,37 @@ struct AiOrders {
 
 struct TestResult { std::string name; bool pass; std::string details; };
 
+std::vector<Rib> ribLayout(const ShipConfig& cfg);
+bool validRibs(const ShipConfig& cfg);
+double bilgeAt(const ShipConfig& cfg, double u);
+// Switching from the starter sail to hand-placed spars must leave a valid rig.
+constexpr double starterSailWidth(double beam) { return std::min(10.0, beam*1.45); }
+std::vector<Mast> mastLayout(const ShipConfig& cfg);
+std::vector<Mast> mastLayout(const Ship& ship);
+bool validMasts(const ShipConfig& cfg);
+
+// Distance in metres from the centreline to either plank centre at u.
+double halfBeamAt(const ShipConfig& cfg, double u);
+inline constexpr int strakeCount = 4;
+inline constexpr int plankSections = 6;
+inline int strakeIndex(const Piece& p) { return p.strake; }
+// U-shaped hull section at station u. Edge 0 meets the keel, edge 4
+// reaches the rail. Port is -1, starboard +1.
+Vec3 strakeEdge(const Ship& ship, double u, int edge, int side);
+// Shared seam coordinates for a plank section, ordered lower stern, lower
+// bow, upper bow, upper stern. Each plank spans a full bay between frames.
+std::array<Vec3, 4> plankCorners(const Ship& ship, const Piece& piece, int section);
 Ship makeShipFromConfig(const ShipConfig& cfg);
+// Recover editable design parameters from a generated or saved ship.
+ShipConfig configFromShip(const Ship& ship);
 Stats getShipStats(const Ship& ship);
 ValidationResult validateShip(const Ship& ship);
 std::vector<Wave> makeWaveField(const std::string& seed);
 WaterSample sampleWater(const std::vector<Wave>& waves, double x, double z, double t);
+struct HullProfile;
 FloatPose computeFloatPose(const Ship& ship, const std::vector<Wave>& waves, double t,
-                           double worldX = 0.0, double worldZ = 0.0, double heading = 0.0);
+                           double worldX = 0.0, double worldZ = 0.0, double heading = 0.0,
+                           const HullProfile* profile = nullptr);
 std::string serialize(const Ship& ship);
 Ship deserialize(const std::string& text);
 
@@ -136,9 +210,11 @@ void stepProjectiles(std::vector<Projectile>& shots, double dt);
 // Is world point (px,py,pz) inside `target`'s hull box (centre tx,ty,tz, yaw)?
 bool pointInHull(const Ship& target, double tx, double ty, double tz, double heading,
                  double px, double py, double pz);
-// Kill each live projectile inside `target` and flood one hull piece; returns hits.
+// Sweep each shot's latest arc against the target and damage the rig or hull
+// at first contact. Bracing consumes and counts impacts but prevents damage.
+// Call after stepProjectiles and before removing spent shots.
 int resolveHits(std::vector<Projectile>& shots, Ship& target,
-                double tx, double ty, double tz, double heading);
+                double tx, double ty, double tz, double heading, bool braced = false);
 // Flood (damage) the least-damaged intact hull plank/rib by `amount`.
 void damageHull(Ship& ship, double amount);
 // Damage the mast/rigging by `amount` (a high shot rakes the rig).
@@ -178,8 +254,8 @@ struct ApparentWind { double dir = 0.0, speed = 0.0; };
 ApparentWind apparentWind(double windDir, double trueWindSpeed,
                           double heading, double boatSpeed);
 
-// Keep a point (px,pz) outside a circle centred (cx,cz) of `radius` — the hull
-// running aground on an island. If the point is inside, push it out to the
+// Keep patrols outside a truce circle centred at (cx,cz). The player uses
+// harbor::sail for shore collisions. If the point is inside, push it out to the
 // boundary along the radial and return true (a collision); otherwise leave it
 // untouched and return false.
 bool keepOutsideCircle(double& px, double& pz, double cx, double cz, double radius);
@@ -191,12 +267,29 @@ bool keepOutsideCircle(double& px, double& pz, double cx, double cz, double radi
 // See build-mode.md.
 struct HullProfile {
     double length = 0, beam = 0, draft = 0;   // hull envelope (m)
+    double waterlineLength = 0, waterlineBeam = 0;
+    double freeboard = 0;                      // waterline to deck (m)
     double lengthBeamRatio = 0;
     double blockCoeff = 0;                     // Cb fullness (0..1)
     double displacementVol = 0;                // m^3 of water displaced at draft
     double displacementMass = 0;               // kg of water displaced
     double waterplaneArea = 0;                 // m^2
-    double gm = 0;                             // metacentric-height stability proxy (higher = stiffer)
+    double wettedArea = 0;                     // approximate submerged skin area (m^2)
+    double gm = 0;                             // initial transverse metacentric height (m)
+    double sailArea = 0;                       // square sails at full hoist (m^2)
+    double driveEfficiency = 1;                // fraction of canvas clear of neighbouring sails
+    double sailCentre = 0, lateralCentre = 0;  // pressure centres measured from the stern (m)
+    double effortHeight = 0;                   // centre of sail pressure above deck (m)
+    double helmBias = 0;                       // fraction of full helm, + lee, - weather
+    double trim = 0;                           // longitudinal trim (rad), positive bow-up
+    double listArm = 0;                        // transverse CG minus CB (m), positive starboard-down
+    double maxSpan = 0;                        // longest unsupported plank span (m)
+    double frameStrain = 0;                    // excessive span or unfair plank bends (0..1)
+    int weakBay = -1;                          // most stressed bay, zero-based from stern
+    bool sharpBend = false;                    // at the aft edge of weakBay
+    double plankStrain = 0, seamGap = 0, leakArea = 0;
+    int weakStrake = -1, weakSide = 0;          // a single warped board can give before the frame
+    double overload = 0;                       // excess heeling moment on a full reach (0..1)
     double topSpeedFactor = 1;                 // relative max speed (long & fine => higher)
     double turnFactor = 1;                     // relative agility (short & beamy => higher)
     double dragFactor = 1;                     // relative resistance
@@ -213,11 +306,13 @@ enum class BuildTradition { Roman, Viking, English };
 const char* traditionName(BuildTradition t);
 bool isFrameFirst(BuildTradition t);
 // The ship's piece indices in the order they'd be placed on the stocks for `t`:
-// keel first; shell-first => planks before ribs; frame-first => ribs before
-// planks; deck last. Reveal them in order to watch the hull assemble.
+// keel first, then the posts, frames and planks in traditional order, deck,
+// spars, fittings and rigging. Reveal them in order to watch the hull assemble.
 std::vector<int> buildOrder(const Ship& ship, BuildTradition t);
 // Ordered, human-readable build steps for `t` (with per-tradition joinery flavor).
 std::vector<std::string> buildSequence(BuildTradition t);
+// Index into buildSequence for the next piece, or -1 after the final piece.
+int buildStep(const Ship& ship, BuildTradition t, int placed);
 
 // --- Difficulty zones: a shifting-level sea map -----------------------------
 // The open sea is banded into difficulty LEVELS by distance from the home

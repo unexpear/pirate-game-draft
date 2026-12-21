@@ -10,4 +10,5 @@ namespace bgfx { struct CallbackI; }
 
 namespace shot {
 bgfx::CallbackI* callback();
+bool saved();
 }

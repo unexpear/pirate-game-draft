@@ -69,29 +69,120 @@ Shared networking concerns in [multiplayer-infra.md](multiplayer-infra.md).
 
 ## Implementation direction (native prototype)
 
-The clarified loop we're building toward, and how it maps to the native C++ prototype:
+The native yard builds paired frames with independently bent port and
+starboard planks and one to four centreline masts.
+Press **Y** at sea or visit the shipwright ashore.
+See the [yard controls](native/README.md#build-and-walk-the-yard).
 
-**Shape it → submit for launch → bake a profile → sail it differently.**
-1. **Build** on the stocks at the shipyard: lay the **backbone** (keel → stem → sternpost → ribs — already real pieces), then **place wood** (planks) onto the frames. The player **makes the ribs / shapes the hull** freely — long & narrow, short & beamy, deep or shallow — the shape is theirs.
-2. **Submit for launch** — a short **"calculating…" load**.
-3. **Bake** the built geometry into a **`HullProfile`**: displacement, block coefficient `Cb`, waterplane, draft, **stability (GM ~ B²/T)**, and handling factors (**top speed ~ √L·fineness**, **turn ~ 1/L·√B**, drag, heel). *This is the "lots of math so the boats don't all act the same."*
-4. **Sail** — Sail mode reads the profile: fine hull = fast, wide-turning, tender; beamy hull = slow, tight-turning, stiff/stable; deeper draft bites more. Ties into the existing weight-vs-buoyancy + founder model.
+### Drawing and building
 
-**Beyond the profile (big, separate increments):**
-- **Freeform placement** — click-to-place each plank/rib to shape the hull; per-tradition validation (backbone before planking; shell- vs frame-first; clinker vs carvel). Then the bake reads the *actual placed geometry*, not just L/B/T sliders.
-- **Walkable human character** — a third-person avatar you control on foot: walk the yard, walk the deck, climb aboard (Black Flag's seamless ship↔foot). New: character controller + camera + animation. Big.
-- **Pulleys & ropes** — block-and-tackle: yard **cranes/gantries** hoist timbers & masts with visible rope + sheaves; the ship's **rigging** (halyards/sheets). Rope as a simple constraint/catenary; pulley as a hoist ratio. Big.
-- **Per-section buoyancy sample points** baked from the hull → `computeFloatPose` rides/pitches per the real shape.
+Three paired widths and a midship section give a starting shape for an
+8–24 m keel. Editing a rib turns that outline into a series of stations.
+The posts stay fixed. Each of the 3–18 intervening frames has its own
+position, half-breadth and bilge fullness. Slopes match across each joint
+even when adjacent bays have different lengths. A fairing tool fits one
+rib to the curve of its neighbours. The ribs, planks, deck, cross-section
+and displacement calculations use the same drawing.
 
-**Status (native prototype):** the whole ship is real piece-by-piece (backbone keel/stem/sternpost/ribs → planking → nails → deck → mast/bowsprit → helm/capstan → standing rigging lines); the shipyard build **berth with a stand** + orbit camera is in; the **launch → `bakeHullProfile` → sail-differently** loop is in (driven by hull-shape sliders for now); and a **walkable box-figure character (v0)** can walk the yard on foot (WASD, follow cam). **Next up: freeform plank/rib placement**, then **climbing aboard + walking the deck**, then **running rigging / pulleys & ropes**. See [next-steps.md](next-steps.md).
+A step can sit on a frame or between frames. The yard reserves space at
+the wheel and between steps. Each mast has its own height and yard width.
+The rigging follows the spars, the forward mast carries the jib and the
+capstan moves to clear the steps. The plan file stores positions as
+fractions of keel length and spar dimensions in metres. The keel slider
+stops before shortening would make the frames or masts overlap.
+
+Lay the keel and posts, then choose an open frame or a bay within one course
+of planks. Four courses run up each side. English assembly raises frames
+first. Roman and Viking assembly close the shell first. They share plank
+geometry. The deck, spars, fittings and rigging follow. Helpers can mirror
+a plank, finish the current step or complete the whole plan. Assembly and
+drawing have separate undo histories.
+
+Each plank spans one bay. Its ends stay on the frames. The midpoint
+can bow up to 20 cm inward or outward, with up to 10 cm of opposite
+movement on the top and bottom edges for twist. Optional mirroring,
+centimetre snapping, seam matching and a fair curve through the ribs
+help fit each board. The player can still launch with mismatched seams.
+
+The [cloth painter](native/README.md#paint-sails-and-flags) maps the pointer
+to the same triangles and texture coordinates used to draw the fabric.
+Laying the cloth flat changes its shape while keeping those coordinates.
+Each square sail, the jib and the flag hold up to 12 independent layers.
+Ctrl-click or Shift-click to select several rows. **Group** saves them
+as a set with a shared transform. Double-click the group name to rename
+it and use the triangle to collapse it. Drag a row to reorder it, drop
+it on a group name to join, or drag it out to make it independent.
+Drag one header onto another to nest groups. Use the targets below
+the list to move a subgroup up one level or out to the top level.
+Select any parent to move, rotate, resize or copy its entire hierarchy.
+Its eye and padlock hide or protect every level while preserving
+each member's settings. **Alt-click**
+edits a single member. An individual lock keeps a layer fixed while its
+companions move.
+A sail keeps its art when its mast moves past another. **Copy to all**
+copies the entire design to other sails with no locked layers and leaves
+the flag alone. Copying and pasting between any two pieces of cloth keeps
+each layer and its group editable. **Transform layer** projects handles onto the fabric
+for moving, rotating and resizing that layer while hung or laid flat.
+When moving, **Snap** aligns the artwork with the cloth or other visible
+layers. Mint guides mark the cloth and pink guides mark other layers.
+Hold **Alt** to move freely. **Snap** and **Guides** work independently.
+During a transform, **Show past edges** reveals faded artwork beyond the
+hem. Each layer's eye toggles visibility without ending the transform.
+The hem hides the extra paint when editing ends. Saved plans keep the
+original artwork and its placement. **Bring back** reveals an entire
+layer moved out of view.
+
+### What the sea trial measures
+
+The model integrates submerged sections to find the waterline that displaces
+the weight of the ship, crew, guns, cargo and floodwater. Starter hulls use
+32 slices. Hand-drawn plans sample every bay at least four times, weighting
+each slice by its length. Volume up to the deck sets the buoyancy reserve.
+Draft affects grounding in the harbour.
+
+Initial transverse stability uses the height of the centre of buoyancy,
+the waterplane’s second moment of area and the height of the centre of mass.
+Low cargo and deck guns of equal mass produce the same draft and different
+stability. **Widen to steady** searches for the next grid width that gives
+at least 0.10 m of positive GM and enough displacement for the load.
+Longitudinal trim depends on the offset between buoyancy and weight.
+
+The rig estimate weights each square sail by area, damage and shelter from
+nearby sails. The distance between sail effort and underwater resistance
+determines the tendency to head up or bear away. The resulting steering
+pull reverses across tacks. **Balance rig** compares possible shifts of the
+whole rig. Tall rigs raise the centre of gravity and the lever arm of wind
+pressure. Excess heel costs speed. The jib is visual and the square sails
+share a trim angle. Travel retains its speed assist.
+
+The stress estimate compares the square of each unsupported plank span
+and changes in plank angle at the sheer and lower seam. The most stressed
+bay is marked on the plan. Long gaps or abrupt bends add drag. Sustained
+load at full or travel sail can open a lower seam and admit water. Reefing
+to half sail lets accumulated strain fall. Repairs close damage from strain.
+Changing the framing addresses its cause.
+
+Uneven planking moves buoyancy away from the centreline. Mismatched edges
+can also leave a permanent opening. The prototype allows 6 cm for overlap
+and caulking, then samples the remaining open area along each immersed
+joint. Water enters under pressure even when the sails are furled.
+
+Roll carries momentum from one frame to the next. Wind on the rig,
+turning, waves and an off-centre load compete with the righting moment
+estimated from GM and hull flare. Once a rail dips under water the ship
+starts taking water over the side. Water lowers freeboard and reduces
+stability. The crew pumps when the deck and seams are clear. A 90° roll
+capsizes the vessel. Exhausting the buoyancy reserve starts a descent.
+These are game approximations. Individual fasteners and elastic timber
+deformation remain outside the model.
 
 ## Open questions
 
-- Physics fidelity beyond v1 score-based model (distributed physics if rocking/heeling needs more)
-- Freeform placement: full plank freedom vs snap-to-frame-station (probably snap-to-station).
-- Launch gate: does the hull have to be **watertight/sealed** to pass the bake? A "seaworthiness" fail state is natural.
-- Character scope: full traversal + climbing, or deck-walking first?
-- Rope fidelity: cosmetic vs load-bearing (a snapped halyard drops the sail).
+- How much more realistic should capsize, wave loads and flooding become?
+- Should planks span several bays and end between frames?
+- Should the captain be able to climb the rigging?
+- Should line tension affect sail handling and allow a halyard to part?
 - Mod support · tutorial/onboarding (steep curve) · collaborative-building UX in P2P.
 
 Consolidated in [holes.md](holes.md).

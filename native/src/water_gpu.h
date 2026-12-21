@@ -3,7 +3,7 @@
 // A solid, lit ocean surface: a dense flat grid displaced in the vertex shader
 // by the same multi-frequency wave sum the CPU model uses (sea::sampleWater),
 // so the drawn surface still matches the buoyancy math. Compiled shaders live
-// in the build dir (bgfx_compile_shaders, D3D11 profile).
+// in the build dir (bgfx_compile_shaders, DXBC or SPIR-V).
 #pragma once
 
 #include <cstdint>

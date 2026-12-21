@@ -17,7 +17,7 @@ void shutdown();
 
 // Set the shadow view's camera to the sun's orthographic view over (cx,cz) with
 // the given radius, target the shadow framebuffer, and clear it. Stores the
-// light view-proj for the main pass. Call before submitting casters.
+// world-to-shadow texture transform for receivers. Call even with no casters.
 void beginPass(uint16_t viewId, float sunX, float sunY, float sunZ,
                float cx, float cz, float radius);
 

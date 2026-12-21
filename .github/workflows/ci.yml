@@ -6,17 +6,17 @@ on:
 
 jobs:
   self-tests:
-    name: Model self-tests
+    name: Native tests
     runs-on: ubuntu-latest
     steps:
-      # No submodules: the self-test runner is dependency-free (pure C++).
+      # The model, navigation and town tests need only a C++ compiler.
       - uses: actions/checkout@v4
 
-      - name: Configure (self-test runner only)
+      - name: Configure tests
         run: cmake -S native -B native/build -DSEA_TRIAL_BUILD_APP=OFF
 
       - name: Build
-        run: cmake --build native/build --target sea_trial_selftest
+        run: cmake --build native/build
 
-      - name: Run the model self-tests
+      - name: Run the native tests
         run: ctest --test-dir native/build --output-on-failure

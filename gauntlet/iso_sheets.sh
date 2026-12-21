@@ -5,7 +5,10 @@
 # Usage: bash gauntlet/iso_sheets.sh [first] [last]
 set -e
 cd "$(dirname "$0")/.."
-E=./native/build-msvc/Release/sea_trial.exe
+E=${SEA_TRIAL_BIN:-./native/build-msvc/Release/sea_trial.exe}
+if [[ -z "${SEA_TRIAL_BIN:-}" && -x ./native/build-linux/sea_trial ]]; then
+  E=./native/build-linux/sea_trial
+fi
 OUT=gauntlet/shots/iso
 mkdir -p "$OUT/raw"
 first=${1:-1}; last=${2:-29}

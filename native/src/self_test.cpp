@@ -1,6 +1,6 @@
 // Sea Trial — native self-test runner (Milestone 0). Public domain (The Unlicense).
 //
-// Runs the 11 model-spine checks ported from the Three.js spike and prints a
+// Runs the ship model checks and prints a
 // PASS/FAIL report. Exit code 0 iff all pass — so it doubles as a CI gate.
 #include "ship_model.hpp"
 

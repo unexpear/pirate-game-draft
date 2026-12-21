@@ -10,16 +10,12 @@
 
 namespace imgui_bgfx {
 
+uint64_t imageId(uint16_t handle);
 void init();
 void shutdown();
 
-// Feed input and start a frame.
-//   width/height : window size in pixels
-//   dt           : seconds since last frame
-//   mouseX/Y     : cursor position in pixels
-//   mouseButtons : bit0 = left, bit1 = right, bit2 = middle
-//   wheel        : vertical wheel delta this frame
-void beginFrame(int width, int height, float dt, int mouseX, int mouseY, uint8_t mouseButtons, float wheel);
+// Input events are queued on ImGuiIO by the SDL event loop.
+void beginFrame(int width, int height, float dt);
 
 // Render the accumulated ImGui draw data on the given bgfx view.
 void endFrame(uint16_t viewId);

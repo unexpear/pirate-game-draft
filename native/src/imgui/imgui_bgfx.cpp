@@ -16,6 +16,7 @@
 #include "fs_ocornut_imgui.bin.h"
 
 #include <cstring>
+#include <initializer_list>
 
 namespace {
 
@@ -173,6 +174,10 @@ void renderDrawData(ImDrawData* drawData, uint16_t viewId) {
 
 namespace imgui_bgfx {
 
+uint64_t imageId(uint16_t handle) {
+    return bitCast<uint64_t>(TextureBgfx{{handle},FLAGS_ALPHA_BLEND,0,0});
+}
+
 void init() {
     IMGUI_CHECKVERSION();
     g.imgui = ImGui::CreateContext();
@@ -181,9 +186,26 @@ void init() {
     ImGuiIO& io = ImGui::GetIO();
     io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset | ImGuiBackendFlags_RendererHasTextures;
     io.IniFilename = nullptr; // don't write imgui.ini
-    io.Fonts->AddFontDefault();
+    io.Fonts->AddFontDefaultVector();
     ImGui::StyleColorsDark();
-    ImGui::GetStyle().FrameRounding = 4.0f;
+    auto& style = ImGui::GetStyle();
+    style.FontSizeBase = 16;
+    style.WindowPadding = ImVec2(15, 12);
+    style.ItemSpacing = ImVec2(9, 7);
+    style.FramePadding = ImVec2(7, 5);
+    style.WindowRounding = 6;
+    style.FrameRounding = 3;
+    style.Colors[ImGuiCol_WindowBg] = ImVec4(0.025f, 0.090f, 0.125f, 0.88f);
+    style.Colors[ImGuiCol_Border] = ImVec4(0.92f, 0.74f, 0.45f, 0.65f);
+    style.Colors[ImGuiCol_Text] = ImVec4(0.99f, 0.96f, 0.86f, 1.0f);
+    style.Colors[ImGuiCol_TextDisabled] = ImVec4(0.66f, 0.75f, 0.76f, 1);
+    style.Colors[ImGuiCol_FrameBg] = ImVec4(0.14f, 0.26f, 0.30f, 1);
+    for (auto id : {ImGuiCol_TitleBgActive, ImGuiCol_Button, ImGuiCol_Header})
+        style.Colors[id] = ImVec4(0.10f, 0.32f, 0.35f, 1);
+    for (auto id : {ImGuiCol_ButtonHovered, ImGuiCol_HeaderHovered, ImGuiCol_FrameBgHovered})
+        style.Colors[id] = ImVec4(0.16f, 0.45f, 0.47f, 1);
+    for (auto id : {ImGuiCol_CheckMark, ImGuiCol_SliderGrab, ImGuiCol_SliderGrabActive})
+        style.Colors[id] = ImVec4(0.98f, 0.79f, 0.47f, 1);
 
     const bgfx::RendererType::Enum type = bgfx::getRendererType();
     g.program = bgfx::createProgram(
@@ -198,16 +220,11 @@ void init() {
     g.texUniform = bgfx::createUniform("s_tex", bgfx::UniformType::Sampler);
 }
 
-void beginFrame(int width, int height, float dt, int mouseX, int mouseY, uint8_t mouseButtons, float wheel) {
+void beginFrame(int width, int height, float dt) {
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2((float)width, (float)height);
     io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
     io.DeltaTime = dt > 0.0f ? dt : 1.0f / 60.0f;
-    io.AddMousePosEvent((float)mouseX, (float)mouseY);
-    io.AddMouseButtonEvent(ImGuiMouseButton_Left, (mouseButtons & 0x01) != 0);
-    io.AddMouseButtonEvent(ImGuiMouseButton_Right, (mouseButtons & 0x02) != 0);
-    io.AddMouseButtonEvent(ImGuiMouseButton_Middle, (mouseButtons & 0x04) != 0);
-    if (wheel != 0.0f) io.AddMouseWheelEvent(0.0f, wheel);
     ImGui::NewFrame();
 }
 

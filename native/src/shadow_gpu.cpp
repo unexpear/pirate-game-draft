@@ -4,8 +4,9 @@
 #include <bgfx/bgfx.h>
 #include <bx/math.h>
 
-#include "dxbc/vs_shadow.sc.bin.h" // vs_shadow_dxbc[]
-#include "dxbc/fs_shadow.sc.bin.h" // fs_shadow_dxbc[]
+#include "shader_program.h"
+#include "vs_shadow.sc.bin.h"
+#include "fs_shadow.sc.bin.h"
 
 namespace {
 
@@ -16,7 +17,7 @@ bgfx::FrameBufferHandle s_fb = BGFX_INVALID_HANDLE;
 bgfx::ProgramHandle s_prog = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle s_shadowMap = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle u_lightMtx = BGFX_INVALID_HANDLE;
-float s_lightViewProj[16];
+float s_worldToShadow[16];
 
 } // namespace
 
@@ -30,13 +31,10 @@ void init(int size) {
     s_depthTex = bgfx::createTexture2D(uint16_t(size), uint16_t(size), false, 1, bgfx::TextureFormat::D16, BGFX_TEXTURE_RT);
     bgfx::TextureHandle atts[2] = { s_colorTex, s_depthTex };
     s_fb = bgfx::createFrameBuffer(2, atts, true);
-    s_prog = bgfx::createProgram(
-        bgfx::createShader(bgfx::copy(vs_shadow_dxbc, sizeof(vs_shadow_dxbc))),
-        bgfx::createShader(bgfx::copy(fs_shadow_dxbc, sizeof(fs_shadow_dxbc))),
-        true);
+    s_prog = SEA_PROGRAM(shadow);
     s_shadowMap = bgfx::createUniform("s_shadowMap", bgfx::UniformType::Sampler);
     u_lightMtx = bgfx::createUniform("u_lightMtx", bgfx::UniformType::Mat4);
-    bx::mtxIdentity(s_lightViewProj);
+    bx::mtxIdentity(s_worldToShadow);
 }
 
 void shutdown() {
@@ -63,19 +61,30 @@ void beginPass(uint16_t viewId, float sunX, float sunY, float sunZ,
     float proj[16];
     const bgfx::Caps* caps = bgfx::getCaps();
     bx::mtxOrtho(proj, -radius, radius, -radius, radius, 0.1f, dist * 2.0f, 0.0f, caps->homogeneousDepth);
-    bx::mtxMul(s_lightViewProj, view, proj); // usable as mul(mtx, worldPos) in the FS
+    // Receivers sample the R32F map using the same texture origin and depth
+    // range as the renderer that wrote gl_FragCoord.z.
+    float toTexture[16], lightViewProj[16];
+    bx::mtxScale(toTexture, 0.5f, caps->originBottomLeft ? 0.5f : -0.5f,
+                 caps->homogeneousDepth ? 0.5f : 1.0f);
+    toTexture[12] = toTexture[13] = 0.5f;
+    toTexture[14] = caps->homogeneousDepth ? 0.5f : 0.0f;
+    bx::mtxMul(lightViewProj, view, proj);
+    bx::mtxMul(s_worldToShadow, lightViewProj, toTexture);
 
     bgfx::setViewFrameBuffer(viewId, s_fb);
     bgfx::setViewRect(viewId, 0, 0, uint16_t(s_size), uint16_t(s_size));
     bgfx::setViewClear(viewId, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, 0xffffffff, 1.0f, 0);
     bgfx::setViewTransform(viewId, view, proj);
+    // bgfx skips empty views. Clear to full visibility even with --noshadow
+    // or an empty berth, so receivers never sample a previous frame.
+    bgfx::touch(viewId);
 }
 
 bgfx::ProgramHandle program() { return s_prog; }
 
 void bindRead(uint8_t stage) {
     if (!bgfx::isValid(s_fb)) return;
-    bgfx::setUniform(u_lightMtx, s_lightViewProj);
+    bgfx::setUniform(u_lightMtx, s_worldToShadow);
     bgfx::setTexture(stage, s_shadowMap, s_colorTex);
 }
 
