@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # The model, navigation and town tests need only a C++ compiler.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Configure tests
         run: cmake -S native -B native/build -DSEA_TRIAL_BUILD_APP=OFF
