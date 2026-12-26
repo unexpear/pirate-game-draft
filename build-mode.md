@@ -104,10 +104,30 @@ movement on the top and bottom edges for twist. Optional mirroring,
 centimetre snapping, seam matching and a fair curve through the ribs
 help fit each board. The player can still launch with mismatched seams.
 
+The shipwright's [editor drafts](native/README.md#save-and-resume-a-draft)
+keep the blueprint, assembly progress, active tool, cloth and layer selections
+and whether the sails and flag are down. **Save** (**Ctrl+S**) uses one of
+three manual slots. **Drafts** offers two versions per slot and three
+autosaves. Drafts keep up to 64 designer and painter undo and redo steps,
+the selected transform, painting tools, settings and copied pixels.
+Each cloth remembers its zoom, pan and viewing angle. Each layer remembers
+its selection, floating pixels and clone source across switches, renames
+and reordering. Undoing a layer deletion or mast removal restores these
+details, even after reloading a draft that contains the removal step.
+Changing just the view, tool or selection triggers autosave.
+Voyage progress and damage stay outside the draft.
+
 The [cloth painter](native/README.md#paint-sails-and-flags) maps the pointer
 to the same triangles and texture coordinates used to draw the fabric.
 Laying the cloth flat changes its shape while keeping those coordinates.
-Each square sail, the jib and the flag hold up to 12 independent layers.
+In close-up, scroll to zoom around the pointer, middle-drag to pan on
+either hung or flat cloth, and press **F** to fit the cloth again.
+Select a rectangle, ellipse, freehand loop or matching color to work on
+part of a layer. The outline follows the cloth when you rehang it. Use
+it to limit brush strokes, fills, gradients, shapes, lettering, retouching
+and color adjustments. **Ctrl+D** removes the outline.
+
+Each square sail, the jib and the flag hold up to 12 layers and 12 groups.
 Ctrl-click or Shift-click to select several rows. **Group** saves them
 as a set with a shared transform. Double-click the group name to rename
 it and use the triangle to collapse it. Drag a row to reorder it, drop
@@ -132,6 +152,10 @@ hem. Each layer's eye toggles visibility without ending the transform.
 The hem hides the extra paint when editing ends. Saved plans keep the
 original artwork and its placement. **Bring back** reveals an entire
 layer moved out of view.
+
+Choose **Save group** and **Save to library** to reuse artwork on any
+ship. The **Design library** also shares `.saildesign` files. Layers,
+nested groups and artwork beyond the hem remain editable.
 
 ### What the sea trial measures
 

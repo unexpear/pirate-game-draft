@@ -3,6 +3,7 @@
 #include "paint.hpp"
 #include "brush_presets.hpp"
 #include "cloth_art.hpp"
+#include "color_region.hpp"
 #include <span>
 
 namespace shipyard {
@@ -101,7 +102,7 @@ sea::Painting<Rows> stencil(Pattern pattern,PaintStyle style=PaintStyle::Ink,boo
 template<int Rows>
 const sea::Painting<Rows>& picture(const sea::Painting<Rows>& cloth) {
     if (cloth.painted()) return cloth;
-    static std::array<sea::Painting<Rows>,4> originals,blanks;
+    static thread_local std::array<sea::Painting<Rows>,4> originals,blanks;
     const bool plain=cloth.stencilId==Pattern::Plain;
     auto& art=(plain ? blanks : originals)[int(cloth.style)];
     if (!art.painted()) art=stencil<Rows>(plain ? Pattern::Plain : Pattern::Original,cloth.style);
@@ -165,12 +166,18 @@ void changeStyle(sea::Painting<Rows>& cloth,PaintStyle style) {
     }
 }
 
+struct BucketOptions {
+    int tolerance=0;
+    bool contiguous=true, jib=false;
+    std::span<const uint8_t> allowed={};
+};
+
 // A shape is redrawn over the pre-drag image on every move. Freehand strokes
 // instead join successive mouse samples so quick movements leave no gaps.
 template<int Rows>
 void paintStroke(sea::Painting<Rows>& cloth, Brush tool, int x0,int y0,int x1,int y1,
                  int radius, uint32_t ink, bool mirror, bool filled, int preset=0, int opacity=100,
-                 std::span<const uint32_t> under={}) {
+                 std::span<const uint32_t> under={},BucketOptions bucket={}) {
     const int w=cloth.width(), h=cloth.height();
     auto inside=[=](int x,int y) {return x>=0 && y>=0 && x<w && y<h;};
     if (!inside(x0,y0) || !inside(x1,y1) || tool==Brush::Pick || opacity<=0 ||
@@ -199,29 +206,19 @@ void paintStroke(sea::Painting<Rows>& cloth, Brush tool, int x0,int y0,int x1,in
     };
 
     if (tool==Brush::Fill) {
-        // The first fill may change a region to the exact old color of
-        // the reflected target. Keep the second pass out of that region.
-        std::vector<uint8_t> visited(mirror ? w*h : 0);
-        auto flood=[&](int sx) {
-            const uint32_t old=cells[y1*w+sx];
-            const auto dye=overDye(old,ink,alpha);
-            if (old==dye) return;
-            std::vector<int> queue(w*h);
-            int tail=0;
-            auto visit=[&](int x,int y) {
-                if (!inside(x,y) || cells[y*w+x]!=old || (mirror && visited[y*w+x])) return;
-                if (mirror) visited[y*w+x]=1;
-                cells[y*w+x]=dye;
-                queue[tail++]=y*w+x;
-            };
-            visit(sx,y1);
-            for (int i=0; i<tail; ++i) {
-                const int x=queue[i]%w,y=queue[i]/w;
-                visit(x+1,y); visit(x-1,y); visit(x,y+1); visit(x,y-1);
-            }
+        // Find both regions on the original image. Their intersection
+        // receives just one coat even at partial opacity.
+        auto region=[&](int x) {
+            return colorRegion(cells,w,h,x,y1,bucket.tolerance,bucket.contiguous,bucket.jib,bucket.allowed);
         };
-        flood(x1);
-        if (mirror && !visited[y1*w+w-1-x1]) flood(w-1-x1);
+        auto target=region(x1);
+        const int reflected=y1*w+w-1-x1;
+        if (mirror && (!target[reflected] || cells[reflected]!=cells[y1*w+x1])) {
+            const auto other=region(w-1-x1);
+            for (size_t i=0;i<target.size();++i) target[i]|=other[i];
+        }
+        for (size_t i=0;i<target.size();++i)
+            if (target[i]) cells[i]=overDye(cells[i],ink,alpha);
         return;
     }
     if (tool==Brush::Box || tool==Brush::Oval) {

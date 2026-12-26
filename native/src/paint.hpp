@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -60,6 +61,13 @@ private:
     std::shared_ptr<std::vector<uint32_t>> storage;
 };
 
+// Editor identity follows a row through moves and undo, independently of
+// its name, position or pixels. The plan and exported art omit this field.
+inline uint64_t nextLayerId() {
+    static std::atomic<uint64_t> next{1};
+    return next.fetch_add(1,std::memory_order_relaxed);
+}
+
 template<int Rows>
 struct Layer {
     Painting<Rows> image;
@@ -71,6 +79,7 @@ struct Layer {
     // image is the cloth-sized view. The source survives even when that
     // view contains no visible ink at all.
     std::shared_ptr<const shipyard::LayerPlacement> placement;
+    uint64_t editorId=nextLayerId();
     bool operator==(const Layer& other) const;
     void place(const shipyard::LayerRaster& source,const shipyard::LayerBox& box);
     bool updateInk(const Painting<Rows>& before);

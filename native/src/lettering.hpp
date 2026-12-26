@@ -288,6 +288,7 @@ struct Lettering {
     lettering::Face face=lettering::Face::Serif;
     int height=104;
 
+    bool operator==(const Lettering&) const=default;
     void panel(sea::PaintStyle style);
     bool blank() const { return std::string_view(text).find_first_not_of(' ')==std::string_view::npos; }
     int width() const { return std::max(0,int(std::string_view(text).size())*6-1); }

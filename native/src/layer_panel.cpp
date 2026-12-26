@@ -94,6 +94,7 @@ struct LayerRows {
     const sea::Paint& art;
     sea::LayerStack<Rows>& stack;
     int cloth;
+    uint64_t& previousLayer;
     Drop pending{};
     bool rename=false;
     float step=12;
@@ -102,7 +103,14 @@ struct LayerRows {
     static constexpr float spacing=3;
 
     void reset() {
-        tools.cancel();
+        tools.changeLayer(previousLayer,stack);
+        previousLayer=tools.layerTarget(stack);
+        ship_mesh::clearPaint();
+    }
+    void refreshVisibility() {
+        if (tools.layerTarget(stack)==previousLayer) return;
+        tools.changeLayer(previousLayer,stack,true);
+        previousLayer=tools.layerTarget(stack);
         ship_mesh::clearPaint();
     }
     void refreshLock(uint16_t affected) {
@@ -232,6 +240,7 @@ struct LayerRows {
         BeginDisabled(hidden!=0);
         layerEye(group.visible,100,name.c_str(),headerHeight);
         EndDisabled();
+        refreshVisibility();
         if (hidden && IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             SetTooltip("Hidden by %s",stack.groupName(hidden).c_str());
         SameLine(0,4);
@@ -293,6 +302,7 @@ struct LayerRows {
         BeginDisabled(hidden);
         layerEye(layer.visible,layer.opacity,layer.name.c_str(),height);
         EndDisabled();
+        refreshVisibility();
         if (hidden && IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             SetTooltip("Hidden by %s",stack.groupName(hidden).c_str());
         SameLine(0,4);
@@ -335,9 +345,15 @@ struct LayerRows {
         else if (locked || included)
             d->AddCircleFilled({pos.x+47,y+25},3.5f,locked || active ? gold : mint);
         if (active && reveal && !stack.grouped()) SetScrollHereY(.5f);
-        if (IsItemHovered(ImGuiHoveredFlags_DelayNormal))
-            SetTooltip("%s\n%s\nCtrl-click to toggle. Shift selects a range. Alt-click edits one.",layer.name.c_str(),
+        if (IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
+            const auto saved=tools.layerMemories.find(layer.editorId);
+            const bool mask=saved!=tools.layerMemories.end() && saved->second->selection.active();
+            const bool sample=saved!=tools.layerMemories.end() && saved->second->source.first>=0;
+            SetTooltip("%s%s\n%s\nCtrl-click to toggle. Shift selects a range. Alt-click edits one.",layer.name.c_str(),
+                       mask && sample ? "   /   Saved selection and clone source" :
+                       mask ? "   /   Saved selection" : sample ? "   /   Saved clone source" : "",
                        stack.locked(i) ? "Unlock before moving." : "Drag to reorder or drop on a group name to join.");
+        }
         dragSource(cloth,i,0,stack.locked(i));
         SameLine(0,4);
         BeginDisabled(inherited);
@@ -448,7 +464,12 @@ template<int Rows>
 void layerList(PaintTools& tools,const sea::Paint& art,sea::LayerStack<Rows>& stack) {
     using namespace ImGui;
     const int count=int(stack.layers.size());
-    const auto reset=[&] { tools.cancel(); ship_mesh::clearPaint(); };
+    auto previous=tools.layerTarget(stack);
+    const auto reset=[&] {
+        tools.changeLayer(previous,stack);
+        previous=tools.layerTarget(stack);
+        ship_mesh::clearPaint();
+    };
     const int target=tools.flag ? sea::jibIndex+1 : tools.sail;
     PushID(target);
     AlignTextToFramePadding();
@@ -472,7 +493,7 @@ void layerList(PaintTools& tools,const sea::Paint& art,sea::LayerStack<Rows>& st
                                            "Add a transparent layer above this row or group.");
 
     const int total=int(stack.layers.size());
-    LayerRows<Rows> rows{tools,art,stack,target};
+    LayerRows<Rows> rows{tools,art,stack,target,previous};
     rows.list();
 
     auto& selected=stack.layers[stack.active];
@@ -500,7 +521,8 @@ void layerList(PaintTools& tools,const sea::Paint& art,sea::LayerStack<Rows>& st
         PushID(stack.active);
         nameField(tools,selected.name,"Name");
         SetNextItemWidth(-65);
-        if (SliderInt("Opacity",&selected.opacity,0,100,"%d%%",ImGuiSliderFlags_AlwaysClamp) && !transforming) reset();
+        if (SliderInt("Opacity",&selected.opacity,0,100,"%d%%",ImGuiSliderFlags_AlwaysClamp))
+            rows.refreshVisibility();
         PopID();
         EndDisabled();
     }
@@ -594,10 +616,12 @@ void layerList(PaintTools& tools,const sea::Paint& art,sea::LayerStack<Rows>& st
     SameLine();
     if (button("Clear",side+8,stack.editable(),"Erase this layer to transparency.")) {
         stack.clear();
-        reset();
+        tools.cancel();
+        ship_mesh::clearPaint();
     }
     SameLine();
-    if (button("Delete",-1,!locked && stack.layers.size()>1,"Remove the selected layer.")) {
+    if (button("Delete",-1,!locked && stack.layers.size()>1,
+               "Remove this layer. Undo restores its selection and clone source too.")) {
         stack.remove();
         reset();
     }
@@ -621,10 +645,7 @@ void PaintTools::layers(sea::Paint& paint,int mastCount) {
         const bool active=pennant ? flag : !flag && id==sail;
         const auto p=GetCursorScreenPos();
         PushID(i);
-        if (InvisibleButton("##cloth",{w,w+22}) && !active) {
-            flag=pennant;
-            if (!flag) sail=id;
-            cancel();
+        if (InvisibleButton("##cloth",{w,w+22}) && switchCloth(pennant ? flagIndex : id)) {
             ship_mesh::clearPaint();
         }
         const auto label=pennant ? "Flag" : id==sea::jibIndex ? "Jib" : sailName(id);

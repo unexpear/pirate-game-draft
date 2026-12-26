@@ -3,10 +3,19 @@ $input v_normal, v_wpos, v_uv
 #include <bgfx_shader.sh>
 
 SAMPLER2D(s_paint, 0);
+SAMPLER2D(s_selectionMask, 1);
 uniform vec4 u_camPos;
 uniform vec4 u_fog;
 uniform vec4 u_paintGrid;
 uniform vec4 u_selection;
+
+// Local texel mask at the maximum cloth resolution. Leave everything
+// outside the active subrectangle unselected, including previous uploads.
+float selectedAt(vec2 p)
+{
+    vec2 inside = step(vec2_splat(0.0), p) * (1.0 - step(u_selection.zw, p));
+    return inside.x * inside.y * texture2D(s_selectionMask,(floor(p)+0.5)/512.0).r;
+}
 
 void main()
 {
@@ -27,15 +36,18 @@ void main()
         col = mix(col,guide,stroke * 0.42);
     }
     // Keep the selection frame on the actual fabric, including its folds.
-    if (u_selection.z > u_selection.x)
+    if (u_selection.z > 0.0)
     {
-        vec2 px = v_uv * u_paintGrid.zw;
-        vec2 delta = min(px - u_selection.xy, u_selection.zw - px);
-        vec2 distPx = delta / max(fwidth(px), vec2_splat(0.0001));
-        float edge = min(distPx.x,distPx.y);
-        float stripe = step(0.5,fract((px.x+px.y)*28.8/u_paintGrid.z));
-        if (edge >= -0.5 && edge < 1.8)
-            col = mix(vec3(0.055,0.115,0.16),vec3(1.0,0.93,0.66),stripe);
+        vec2 p = v_uv * u_paintGrid.zw - u_selection.xy;
+        vec2 dx = dFdx(p) * 1.25;
+        vec2 dy = dFdy(p) * 1.25;
+        float center = selectedAt(p);
+        float around = selectedAt(p-dx) + selectedAt(p+dx) + selectedAt(p-dy) + selectedAt(p+dy);
+        if (abs(4.0*center-around) > 0.5)
+        {
+            float stripe = step(0.5,fract((gl_FragCoord.x+gl_FragCoord.y)/10.0));
+            col = mix(vec3(0.035,0.09,0.12),vec3(1.0,0.94,0.72),stripe);
+        }
     }
     if (u_fog.w > 1.0)
     {

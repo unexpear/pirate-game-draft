@@ -175,6 +175,8 @@ int main() {
           std::all_of(loaded.paint.sails.begin(),loaded.paint.sails.begin()+jibIndex,
               [&](const auto& stack){return stack==painted.paint.sails[0];}),
           "ST5 maps a Bristle stencil to four square sails, preserves the Wash flag and leaves the jib plain");
+    check(loaded.paint.sails[0].selected().editorId!=loaded.paint.sails[1].selected().editorId,
+          "Sails migrated from shared artwork have independent editor identities");
     loaded.paint.sails[2].current().edit().front()=0xa3c9ef;
     check(loaded.paint.sails[2]!=loaded.paint.sails[0] && loaded.paint.sails[0]==painted.paint.sails[0],
           "Editing one migrated sail leaves the other three unchanged");

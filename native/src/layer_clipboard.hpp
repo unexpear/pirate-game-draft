@@ -78,10 +78,10 @@ struct LayerClipboard : CopiedLayer {
     }
 
     template<int Rows>
-    bool paste(sea::LayerStack<Rows>& stack,bool jib,LayerBox& placed) const {
+    bool paste(sea::LayerStack<Rows>& stack,bool jib,LayerBox& placed,bool replace=false) const {
         const int n=count();
-        if (!n || int(stack.layers.size())+n>sea::maxLayers) return false;
-        const auto mapping=groupMap(stack);
+        if (!n || (replace ? stack.hasLocks() : int(stack.layers.size())+n>sea::maxLayers)) return false;
+        const auto mapping=replace ? groupMap(sea::LayerStack<Rows>{}) : groupMap(stack);
         if (!mapping) return false;
         const auto& groups=*mapping;
 
@@ -95,9 +95,10 @@ struct LayerClipboard : CopiedLayer {
         const float scale=outer.w>0 ? target.w/outer.w : 1.f;
         const float dx=target.x-outer.x*scale,dy=target.y-outer.y*scale;
 
-        const int first=insertionIndex(stack);
-        auto next=stack;
-        next.layers.insert(next.layers.begin()+first,n,sea::Layer<Rows>{});
+        const int first=replace ? 0 : insertionIndex(stack);
+        auto next=replace ? sea::LayerStack<Rows>{} : stack;
+        if (replace) next.layers.resize(n);
+        else next.layers.insert(next.layers.begin()+first,n,sea::Layer<Rows>{});
         for (int id=1;id<=sea::maxLayers;++id) if (groups[id]) {
             auto& folder=next.groups[groups[id]];
             folder=*sourceGroups[id];
@@ -106,6 +107,7 @@ struct LayerClipboard : CopiedLayer {
         for (int i=0;i<n;++i) {
             const auto& item=entry(i);
             auto& layer=next.layers[first+i];
+            layer.editorId=sea::nextLayerId();
             layer.image.style=cloth.style;
             layer.name=item.name;
             layer.opacity=item.opacity;

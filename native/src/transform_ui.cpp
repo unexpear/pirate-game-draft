@@ -89,10 +89,11 @@ void transformInput(PaintTools& tools,const sea::LayerStack<Rows>& stack,bool ji
     const auto mouse=io.MousePos;
     const auto cursor=mesh.unproject(mouse.x,mouse.y,tools.flag,tools.sail);
     const LayerPoint p=cursor ? LayerPoint{cursor->u*width,cursor->v*height} : LayerPoint{};
-    const bool available=cursor && !io.WantCaptureMouse && !IsMouseDown(ImGuiMouseButton_Right);
+    const bool navigating=IsMouseDown(ImGuiMouseButton_Right) || IsMouseDown(ImGuiMouseButton_Middle);
+    const bool available=cursor && !io.WantCaptureMouse && !navigating;
     tools.hoverX=tools.hoverY=-1;
     if (edit.dragging) {
-        if (cursor && (IsMouseDown(0) || IsMouseReleased(0))) {
+        if (cursor && !navigating && (IsMouseDown(0) || IsMouseReleased(0))) {
             if (edit.grip==LayerGrip{})
                 tools.alignment.drag(edit,p,io.KeyShift,tools.snap && !io.KeyAlt,snapRadius(tools,*cursor,width,height));
             else edit.drag(p,io.KeyShift,4.f*width);
@@ -281,6 +282,22 @@ void Handles::draw(const auto& stack) const {
 }
 
 template<int Rows>
+void placeLayers(PaintTools& tools,sea::LayerStack<Rows>& stack) {
+    // Group members may each have a lifted patch. Once their pixels move,
+    // keep the cloth-space masks but retire the pre-move backing images.
+    for (const auto& member:tools.transform.members) {
+        if (stack.locked(member.index)) continue;
+        auto saved=tools.layerMemories.find(stack.layers[member.index].editorId);
+        if (saved==tools.layerMemories.end() || !saved->second->selection.stamp().floating) continue;
+        auto region=std::make_shared<LayerMemory>(*saved->second);
+        region->selection.freeze();
+        saved->second=std::move(region);
+        ++tools.parkedRevision;
+    }
+    tools.transform.place(stack);
+}
+
+template<int Rows>
 void transformControls(PaintTools& tools,sea::LayerStack<Rows>& stack) {
     using namespace ImGui;
     auto& edit=tools.transform;
@@ -390,7 +407,7 @@ void transformControls(PaintTools& tools,sea::LayerStack<Rows>& stack) {
     PopStyleColor();
     SameLine();
     if (Button("Cancel  [Esc]",{-1,30})) tools.layerAction=LayerAction::Revert;
-    if (box!=before) edit.place(stack);
+    if (box!=before) placeLayers(tools,stack);
 }
 } // namespace
 
@@ -412,6 +429,7 @@ void PaintTools::applyLayerAction(sea::Paint& paint) {
     layerAction=LayerAction::None;
     layerNotice="";
     auto apply=[&](auto& stack) {
+        const auto previous=layerTarget(stack);
         if (command==LayerAction::Group || command==LayerAction::Ungroup) {
             if (!stack.canRegroup()) { layerNotice="Unlock the group first."; return; }
             if (command==LayerAction::Group && stack.count()<2 && !stack.grouped()) {
@@ -421,7 +439,7 @@ void PaintTools::applyLayerAction(sea::Paint& paint) {
             if (command==LayerAction::Group && !stack.freeGroup()) { layerNotice="Group limit reached."; return; }
             const bool changed=command==LayerAction::Group ? stack.groupSelection() : stack.ungroupSelection();
             if (changed) {
-                cancel();
+                changeLayer(previous,stack);
                 ship_mesh::clearPaint();
             } else layerNotice=command==LayerAction::Group ? "Cannot group this selection." : "No group selected.";
             return;
@@ -435,9 +453,9 @@ void PaintTools::applyLayerAction(sea::Paint& paint) {
             (command==LayerAction::Transform && transform.active())) {
             if (command==LayerAction::Revert && transform.active()) {
                 transform.box=transform.initial;
-                transform.place(stack);
+                placeLayers(*this,stack);
             }
-            cancel();
+            pause();
             return;
         }
         if (command==LayerAction::Paste) {
@@ -447,14 +465,14 @@ void PaintTools::applyLayerAction(sea::Paint& paint) {
                 layerNotice=clipboard.groupsFit(stack) ? "Layer limit reached." : "Group limit reached.";
                 return;
             }
-            cancel();
+            changeLayer(previous,stack);
             mode=PaintMode::Draw;
             ship_mesh::clearPaint();
             transform.openSelection(stack);
         } else if ((command==LayerAction::Transform || command==LayerAction::Recover) && stack.canTransform()) {
             if (!transform.active()) {
-                cancel();
-                mode=PaintMode::Draw;
+                pause();
+                switchMode(PaintMode::Draw);
                 transform.openSelection(stack);
                 if (!transform.active()) {layerNotice="No unlocked artwork."; return;}
                 ship_mesh::clearPaint();
@@ -462,7 +480,7 @@ void PaintTools::applyLayerAction(sea::Paint& paint) {
             if (command==LayerAction::Recover) {
                 transform.recover(float(stack.current().width()),float(stack.current().height()),
                                   !flag && sail==sea::jibIndex);
-                transform.place(stack);
+                placeLayers(*this,stack);
             }
         }
     };

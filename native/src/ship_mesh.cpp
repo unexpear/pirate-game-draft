@@ -335,6 +335,11 @@ bgfx::ProgramHandle s_paintProgram=BGFX_INVALID_HANDLE;
 bgfx::UniformHandle s_paintSampler=BGFX_INVALID_HANDLE;
 bgfx::UniformHandle u_paintGrid=BGFX_INVALID_HANDLE;
 bgfx::UniformHandle u_selection=BGFX_INVALID_HANDLE;
+bgfx::UniformHandle s_maskSampler=BGFX_INVALID_HANDLE;
+bgfx::TextureHandle s_maskTexture=BGFX_INVALID_HANDLE;
+constexpr int maskSize=sea::paintColumns*sea::paintScale(sea::PaintStyle::Ink);
+std::vector<uint8_t> s_lastMask;
+int s_maskWidth=0,s_maskHeight=0;
 bgfx::VertexLayout s_clothLayout;
 
 template<int Rows>
@@ -403,6 +408,9 @@ struct PaintedTexture {
 };
 std::array<PaintedTexture<64>,sea::jibIndex+1> s_sails;
 PaintedTexture<36> s_flag;
+// Library previews must not overwrite the live sail texture or its cut.
+PaintedTexture<36> s_designFlag;
+PaintedTexture<64> s_designSail,s_designJib;
 std::array<PaintedTexture<64>,size_t(sea::Stencil::Plain)+1> s_motifs;
 
 // Keep layer thumbnails small, with straight alpha for ImGui. Weight RGB
@@ -602,6 +610,7 @@ void drawPaint(uint16_t viewId,const float* model,const std::vector<ClothVertex>
     constexpr std::array<float,4> none{};
     bgfx::setUniform(u_selection,selected ? s_cloth.selection.data() : none.data());
     bgfx::setTexture(0,s_paintSampler,texture.update(*shown,sail==sea::jibIndex));
+    bgfx::setTexture(1,s_maskSampler,s_maskTexture);
     bgfx::submit(viewId,s_paintProgram);
 }
 
@@ -744,8 +753,19 @@ void beginPaint(float focusZ,bool laidFlat,bool flag,int sail) {
 
 void paintGrid(bool show) { s_cloth.grid=show; }
 
-void paintSelection(int x,int y,int w,int h) {
-    s_cloth.selection={float(x),float(y),float(x+w),float(y+h)};
+// Reuse one small mask for all selection shapes. Its origin follows the
+// cloth in the shader, so moving the selection needs no texture upload.
+void paintSelection(int x,int y,int w,int h,std::span<const uint8_t> mask) {
+    if (w<1 || h<1 || w>maskSize || h>maskSize || (!mask.empty() && mask.size()!=size_t(w*h))) return;
+    s_cloth.selection={float(x),float(y),float(w),float(h)};
+    if (w==s_maskWidth && h==s_maskHeight && std::equal(mask.begin(),mask.end(),s_lastMask.begin(),s_lastMask.end())) return;
+    s_maskWidth=w;
+    s_maskHeight=h;
+    s_lastMask.assign(mask.begin(),mask.end());
+    auto* data=bgfx::alloc(w*h);
+    if (mask.empty()) std::memset(data->data,255,w*h);
+    else std::transform(mask.begin(),mask.end(),data->data,[](uint8_t bit){return bit ? 255 : 0;});
+    bgfx::updateTexture2D(s_maskTexture,0,0,0,0,w,h,data);
 }
 
 void paintPreview(sea::Paint image) { s_cloth.preview=std::move(image); }
@@ -762,6 +782,12 @@ uint16_t clothThumbnail(const sea::Paint& art,bool flag,int sail) {
     }
     const auto& stack=preview && preview->sails[sail].current().painted() ? preview->sails[sail] : art.sails[sail];
     return s_sails[sail].update(stack,sail==sea::jibIndex).idx;
+}
+
+uint16_t designThumbnail(const sea::Paint& art,bool flag,int sail) {
+    if (flag) return s_designFlag.update(art.flag).idx;
+    const bool jib=sail==sea::jibIndex;
+    return (jib ? s_designJib : s_designSail).update(art.sails[sail],jib).idx;
 }
 
 uint16_t layerThumbnail(const sea::Paint& art,bool flag,int sail,int layer) {
@@ -824,6 +850,9 @@ void init() {
     s_paintSampler=bgfx::createUniform("s_paint",bgfx::UniformType::Sampler);
     u_paintGrid=bgfx::createUniform("u_paintGrid",bgfx::UniformType::Vec4);
     u_selection=bgfx::createUniform("u_selection",bgfx::UniformType::Vec4);
+    s_maskSampler=bgfx::createUniform("s_selectionMask",bgfx::UniformType::Sampler);
+    s_maskTexture=bgfx::createTexture2D(maskSize,maskSize,false,1,bgfx::TextureFormat::R8,
+        BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_MIN_POINT | BGFX_SAMPLER_MAG_POINT);
     s_layout.begin()
         .add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float)
         .add(bgfx::Attrib::Normal, 3, bgfx::AttribType::Float)
@@ -874,6 +903,9 @@ void shutdown() {
     for (auto& layers : s_sailLayers) for (auto& layer : layers) layer.destroy();
     for (auto& layer : s_flagLayers) layer.destroy();
     s_flag.destroy();
+    s_designFlag.destroy();
+    s_designSail.destroy();
+    s_designJib.destroy();
     for (auto& entry:s_motifs) entry.destroy();
     if (bgfx::isValid(s_paintProgram)) bgfx::destroy(s_paintProgram);
     if (bgfx::isValid(s_paintSampler)) bgfx::destroy(s_paintSampler);
@@ -883,6 +915,12 @@ void shutdown() {
     u_paintGrid=BGFX_INVALID_HANDLE;
     if (bgfx::isValid(u_selection)) bgfx::destroy(u_selection);
     u_selection=BGFX_INVALID_HANDLE;
+    if (bgfx::isValid(s_maskSampler)) bgfx::destroy(s_maskSampler);
+    if (bgfx::isValid(s_maskTexture)) bgfx::destroy(s_maskTexture);
+    s_maskSampler=BGFX_INVALID_HANDLE;
+    s_maskTexture=BGFX_INVALID_HANDLE;
+    s_lastMask.clear();
+    s_maskWidth=s_maskHeight=0;
     invalidateTown();
     if (bgfx::isValid(s_townShadow)) bgfx::destroy(s_townShadow);
     if (bgfx::isValid(s_townProgram)) bgfx::destroy(s_townProgram);

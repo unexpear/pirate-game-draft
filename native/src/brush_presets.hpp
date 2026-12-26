@@ -13,7 +13,7 @@
 #include <numbers>
 
 namespace shipyard {
-enum class Brush { Pencil, Paint, Erase, Fill, Pick, Line, Box, Oval };
+enum class Brush { Pencil, Paint, Erase, Fill, Pick, Line, Box, Oval, Gradient, Shape, Retouch };
 struct BrushTip {
     const char* name;
     float hardness, opacity, ratio, degrees, scatter, variation;

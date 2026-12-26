@@ -9,6 +9,7 @@ struct PaintRequest;
 
 struct PaintFiles {
     void drop(const char* path,bool flag,int sail,int layer);
+    void cancelImport();
     bool panel(sea::Paint& art,bool flag,int sail);
 private:
     std::shared_ptr<PaintRequest> request;

@@ -7,6 +7,7 @@
 namespace shipyard {
 
 struct LayerBox {
+    static constexpr float minExtent=1.f/8192;
     // Centre in texel coordinates, extents and clockwise rotation in radians.
     // Texel (i,j) is centred at (i+0.5,j+0.5).
     float x=0,y=0,w=0,h=0,angle=0;

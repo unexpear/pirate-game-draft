@@ -28,9 +28,10 @@ void beginPaint(float focusZ,bool laidFlat,bool flag,int sail);
 void endPaint(const float* vp,int width,int height);
 void clearPaint();
 void paintGrid(bool show);
-void paintSelection(int x,int y,int w,int h);
+void paintSelection(int x,int y,int w,int h,std::span<const uint8_t> mask);
 void paintPreview(sea::Paint image);
 uint16_t clothThumbnail(const sea::Paint& art,bool flag,int sail);
+uint16_t designThumbnail(const sea::Paint& art,bool flag,int sail);
 uint16_t layerThumbnail(const sea::Paint& art,bool flag,int sail,int layer);
 // UVs 0..1 span the full source crop, including ink beyond the cloth.
 uint16_t layerPreviewTexture(const shipyard::LayerRaster& source,bool pixel,int index);

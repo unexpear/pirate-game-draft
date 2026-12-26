@@ -85,6 +85,7 @@ void renderGangplank(uint16_t viewId, const sea::Ship& ship);
 // (cx,cy,cz) facing `cheading`, stride animated by `walkPhase`.
 struct ClothView {
     float z=0, top=0, height=0, width=0;
+    // PaintView offsets as fractions of the visible canvas, right and down.
     float panX=0, panY=0;
     bool flag=false, flat=false, jib=false;
 };

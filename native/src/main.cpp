@@ -345,8 +345,8 @@ int main(int argc, char** argv) {
     float timeSec = 0.0f;
     sea::Stability stability;
     sea::Sails sails;
-    sea::Orbit seaCamera, yardCamera, paintCamera;
-    ImVec2 clothPan{};
+    sea::Orbit seaCamera, yardCamera;
+    bool panning=false;
     bool dragging = false, paused = false;
     float yardTime = 0;
     float speed = 0.0f, heading = 0.0f, worldX = 0.0f, worldZ = 0.0f;
@@ -411,8 +411,7 @@ int main(int argc, char** argv) {
     auto enterYard = [&] {
         yard.begin(cfg, ship);
         yardCamera = {};
-        paintCamera = {};
-        clothPan = {};
+        panning=false;
         yardCamera.yaw = 2.15f;
         dragging = false;
         buildMode = showPanel = true;
@@ -476,19 +475,24 @@ int main(int argc, char** argv) {
 
     bool running = true;
     bool enteringText=false;
+    const bool interactive=!shotMode && maxFrames<0;
+    using YardAction=shipyard::Action;
+    auto pendingExit=YardAction::Stay;
     int frame = 0;
     while (running) {
         auto camera = [&]() -> sea::Orbit& {
-            if (buildMode && yard.painting() && yard.closeView) return paintCamera;
+            if (buildMode && yard.painting() && yard.closeView) return yard.brushes.view.orbit;
             return buildMode ? yardCamera : ashore ? townCamera : onDeck ? deckCamera : seaCamera;
         };
+        const auto onCloth=[&] { return buildMode && yard.painting() && yard.closeView; };
+        const auto panelWidth=[&] { return showPanel && !hideUI ? yard.panelOffset(width,height) : 0.f; };
         auto canOrbit = [&] { return !shotMode && !(buildMode && walkMode); };
         auto fire = [&] {
             orders.fire = true;
             orders.weapon = dragging ? sea::weaponAt(seaCamera.yaw) : sea::Weapon::Auto;
             orders.aimYaw = seaCamera.yaw;
         };
-        bool cross = false;
+        bool cross = false,saveOnBlur=false;
         SDL_Event e;
         if (ImGui::GetIO().WantTextInput!=enteringText) {
             enteringText=ImGui::GetIO().WantTextInput;
@@ -526,6 +530,10 @@ int main(int argc, char** argv) {
                 break;
             case SDL_EVENT_DROP_FILE:
                 if (buildMode && yard.painting() && showPanel && e.drop.data) {
+                    if (shipyard::DesignFiles::matches(e.drop.data)) {
+                        yard.designs.files.drop(e.drop.data);
+                        break;
+                    }
                     const auto& tools=yard.brushes;
                     const auto& art=refit.shape.paint;
                     yard.files.drop(e.drop.data,tools.flag,tools.sail,
@@ -539,19 +547,28 @@ int main(int argc, char** argv) {
                     !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup)) {
                     if (buildMode && showPanel && yard.painting() && yard.brushes.transform.active())
                         yard.brushes.layerAction=shipyard::LayerAction::Revert;
+                    else if (buildMode && showPanel && yard.painting() && yard.brushes.selection.active())
+                        yard.brushes.action=shipyard::SelectAction::Done;
                     else running=false;
                 }
-                else if (!ImGui::GetIO().WantCaptureKeyboard) {
+                else if (!ImGui::GetIO().WantCaptureKeyboard && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup)) {
                     const auto key = e.key.scancode;
                     if (e.key.repeat && key != SDL_SCANCODE_C && key != SDL_SCANCODE_V && key != SDL_SCANCODE_X) break;
                     if (key == SDL_SCANCODE_F && canOrbit()) {
-                        camera() = {};
-                        clothPan={};
+                        if (onCloth()) {
+                            yard.brushes.view={};
+                            ship_mesh::clearPaint();
+                        } else camera() = {};
                         if (buildMode && &camera()==&yardCamera) yardCamera.yaw = 2.15f;
                     } else if (key == SDL_SCANCODE_TAB) {
                         if (ashore && !buildMode) shore.destination = (shore.destination+1)%4;
                         else showPanel = !showPanel;
                     } else if (buildMode) {
+                        if (key==SDL_SCANCODE_S && (e.key.mod & SDL_KMOD_CTRL)) {
+                            showPanel=true;
+                            yard.drafts.quickSave(yard);
+                            break;
+                        }
                         if (key == SDL_SCANCODE_B && walkMode) cross = true;
                         if (key == SDL_SCANCODE_SPACE) yard.fit(yard.nextSlot());
                         if (yard.planning && showPanel && (e.key.mod & SDL_KMOD_CTRL)) {
@@ -565,7 +582,7 @@ int main(int argc, char** argv) {
                                     shipyard::LayerAction::Ungroup : shipyard::LayerAction::Group;
                                 if (key==SDL_SCANCODE_T) tools.layerAction=shipyard::LayerAction::Transform;
                                 if (key==SDL_SCANCODE_C) {
-                                    if (layer || !tools.selection.active()) tools.layerAction=shipyard::LayerAction::Copy;
+                                    if (layer || tools.transform.active() || !tools.selection.active()) tools.layerAction=shipyard::LayerAction::Copy;
                                     else tools.action=shipyard::SelectAction::Copy;
                                 }
                                 if (key==SDL_SCANCODE_V) {
@@ -574,6 +591,8 @@ int main(int argc, char** argv) {
                                 }
                                 if (key==SDL_SCANCODE_A) tools.action=shipyard::SelectAction::All;
                                 if (key==SDL_SCANCODE_X) tools.action=shipyard::SelectAction::Cut;
+                                if (key==SDL_SCANCODE_D) tools.action=shipyard::SelectAction::Done;
+                                if (key==SDL_SCANCODE_I && layer) tools.action=shipyard::SelectAction::Invert;
                             }
                             break;
                         }
@@ -585,6 +604,31 @@ int main(int argc, char** argv) {
                             if (key==SDL_SCANCODE_LEFTBRACKET) yard.brushes.adjustSize(refit.shape.paint,-1);
                             if (key==SDL_SCANCODE_RIGHTBRACKET) yard.brushes.adjustSize(refit.shape.paint,1);
                             if (key==SDL_SCANCODE_G) yard.brushes.grid=!yard.brushes.grid;
+                            auto& tools=yard.brushes;
+                            const auto& art=refit.shape.paint;
+                            auto single=[](const auto& stack){ return stack.count()==1 && stack.editable(); };
+                            if (!tools.transform.active() && !(e.key.mod & (SDL_KMOD_ALT|SDL_KMOD_GUI)) &&
+                                (tools.flag ? single(art.flag) : single(art.sails[tools.sail]))) {
+                                using namespace shipyard;
+                                switch (key) {
+                                case SDL_SCANCODE_B: tools.chooseTool(Brush::Paint); break;
+                                case SDL_SCANCODE_P: tools.chooseTool(Brush::Pencil); break;
+                                case SDL_SCANCODE_E: tools.chooseTool(Brush::Erase); break;
+                                case SDL_SCANCODE_I: tools.chooseTool(Brush::Pick); break;
+                                case SDL_SCANCODE_K: tools.chooseTool(Brush::Fill); break;
+                                case SDL_SCANCODE_U: tools.chooseTool(Brush::Shape); break;
+                                case SDL_SCANCODE_D: tools.chooseTool(Brush::Gradient); break;
+                                case SDL_SCANCODE_S:
+                                    tools.chooseTool(Brush::Retouch);
+                                    tools.retouchKind=RetouchKind::Clone;
+                                    break;
+                                case SDL_SCANCODE_T: tools.switchMode(PaintMode::Text); break;
+                                case SDL_SCANCODE_M: tools.chooseSelection(SelectionShape::Rectangle); break;
+                                case SDL_SCANCODE_L: tools.chooseSelection(SelectionShape::Lasso); break;
+                                case SDL_SCANCODE_W: tools.chooseSelection(SelectionShape::Wand); break;
+                                default: break;
+                                }
+                            }
                             break;
                         }
                         if (key == SDL_SCANCODE_BACKSPACE && !walkMode && !yard.planning) yard.build.undo();
@@ -639,12 +683,10 @@ int main(int argc, char** argv) {
             // Queue each transition. Polling only the final state loses a
             // click when press and release arrive in the same frame.
             case SDL_EVENT_MOUSE_MOTION:
-                if (canOrbit() && dragging) {
-                    if (buildMode && yard.painting() && yard.flat()) {
-                        clothPan.x=std::clamp(clothPan.x+e.motion.xrel,-.4f*width,.4f*width);
-                        clothPan.y=std::clamp(clothPan.y+e.motion.yrel,-.6f*height,.6f*height);
-                    } else camera().drag(e.motion.xrel,e.motion.yrel);
-                }
+                if (canOrbit() && onCloth() && (panning || (dragging && yard.flat()))) {
+                    yard.brushes.view.pan(e.motion.xrel,e.motion.yrel,width,height,panelWidth());
+                    ship_mesh::clearPaint();
+                } else if (canOrbit() && dragging) camera().drag(e.motion.xrel,e.motion.yrel);
                 ImGui::GetIO().AddMousePosEvent(e.motion.x, e.motion.y);
                 break;
             case SDL_EVENT_MOUSE_BUTTON_DOWN:
@@ -652,6 +694,8 @@ int main(int argc, char** argv) {
                 const int button = e.button.button == SDL_BUTTON_LEFT ? ImGuiMouseButton_Left
                                  : e.button.button == SDL_BUTTON_RIGHT ? ImGuiMouseButton_Right
                                  : e.button.button == SDL_BUTTON_MIDDLE ? ImGuiMouseButton_Middle : -1;
+                if (button == ImGuiMouseButton_Middle)
+                    panning = onCloth() && !ImGui::GetIO().WantCaptureMouse && e.type==SDL_EVENT_MOUSE_BUTTON_DOWN;
                 if (button == ImGuiMouseButton_Right)
                     dragging = canOrbit() && !ImGui::GetIO().WantCaptureMouse && e.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
                 if (button == ImGuiMouseButton_Left && e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && dragging &&
@@ -663,12 +707,17 @@ int main(int argc, char** argv) {
                 break;
             }
             case SDL_EVENT_MOUSE_WHEEL:
-                if (canOrbit() && !ImGui::GetIO().WantCaptureMouse)
-                    camera().scroll(e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e.wheel.y : e.wheel.y);
-                else ImGui::GetIO().AddMouseWheelEvent(e.wheel.x, e.wheel.y);
+                if (canOrbit() && !ImGui::GetIO().WantCaptureMouse) {
+                    const float delta=e.wheel.direction==SDL_MOUSEWHEEL_FLIPPED ? -e.wheel.y : e.wheel.y;
+                    if (onCloth()) {
+                        yard.brushes.view.scroll(delta,e.wheel.mouse_x,e.wheel.mouse_y,width,height,panelWidth());
+                        ship_mesh::clearPaint();
+                    } else camera().scroll(delta);
+                } else ImGui::GetIO().AddMouseWheelEvent(e.wheel.x, e.wheel.y);
                 break;
             case SDL_EVENT_WINDOW_FOCUS_LOST:
-                dragging = false;
+                saveOnBlur=true;
+                dragging=panning=false;
                 orders = {};
                 [[fallthrough]];
             case SDL_EVENT_WINDOW_FOCUS_GAINED:
@@ -868,6 +917,7 @@ int main(int argc, char** argv) {
                 ImGui::SetNextWindowPos(ImVec2(width * 0.5f, height - 18.0f), ImGuiCond_Always, ImVec2(0.5f, 1));
                 ImGui::Begin("Helm", nullptr, flags | ImGuiWindowFlags_NoInputs);
                 if (buildMode) ImGui::TextUnformatted(walkMode ? "W/S  Walk    A/D  Turn    B  Gangplank    Tab  Yard" :
+                    onCloth() ? "Middle drag  Pan    Wheel  Zoom    F  Reset    Tab  Yard" :
                     yard.planning ? "Right drag  Orbit    Wheel  Zoom    F  Reset    Tab  Yard" :
                                     "Space  Fit    Backspace  Undo    G  Guides    Tab  Yard");
                 else if (paused) ImGui::TextUnformatted("P  Resume      Right drag  Orbit      Wheel  Zoom      F  Reset");
@@ -888,16 +938,13 @@ int main(int argc, char** argv) {
             if (duel.hitTime > 0) ImGui::TextColored(kGreen, "Direct hit on patrol");
             ImGui::End();
         }
+        auto action=YardAction::Stay;
         if (!hideUI && showPanel && buildMode) {
             const int oldSail=yard.brushes.sail;
             const bool oldFlag=yard.brushes.flag, oldFlat=yard.flat(), oldPaint=yard.painting();
-            const auto action = yard.panel(cfg,ship,showPanel,width,height);
-            if (action==shipyard::Action::ApplyPaint) cfg.paint=ship.paint=refit.shape.paint;
-            if (oldSail!=yard.brushes.sail || oldFlag!=yard.brushes.flag || oldFlat!=yard.flat() || oldPaint!=yard.painting()) {
-                paintCamera={};
-                clothPan={};
-            }
-            if (action != shipyard::Action::Stay) leaveYard(action == shipyard::Action::Launch);
+            action=yard.panel(cfg,ship,showPanel,width,height);
+            if (yard.draftLoaded || oldSail!=yard.brushes.sail || oldFlag!=yard.brushes.flag ||
+                oldFlat!=yard.flat() || oldPaint!=yard.painting()) dragging=panning=false;
         } else if (!hideUI && showPanel && !ashore) {
             ImGui::SetNextWindowPos(ImVec2(24, 24), ImGuiCond_FirstUseEver);
             ImGui::SetNextWindowSizeConstraints(ImVec2(280, 160), ImVec2(std::max(280, width - 24), std::max(160, height - 24)));
@@ -1043,8 +1090,8 @@ int main(int argc, char** argv) {
                 const auto bp=shipyard::onBlocks(shown,shipyard::buildBlockTop);
                 cloth.flag=yard.brushes.flag;
                 cloth.flat=yard.flat();
-                cloth.panX=clothPan.x;
-                cloth.panY=clothPan.y;
+                cloth.panX=yard.brushes.view.panX;
+                cloth.panY=yard.brushes.view.panY;
                 cloth.z=float((mast.u-0.5)*shown.bounds.length);
                 cloth.top=float(bp.heaveY+0.03*shown.bounds.depth+
                                 (cloth.flag ? mast.height+ship_mesh::flagHoist : mast.height*0.9));
@@ -1070,7 +1117,7 @@ int main(int argc, char** argv) {
             ship_view::renderBuildScene(kClearView, shown, waves, previewTime, buildOrbit, width, height,
                                         walkMode, walker.x, walker.y, walker.z, walker.heading, walker.phase,
                                         camera().zoom*(close?1:fit),camera().elevation,vp,!hideUI && yard.grid && !painting,
-                                        showPanel && !hideUI ? yard.panelOffset(width,height) : 0.0f,yard.previewSails(),
+                                        panelWidth(),yard.previewSails(),
                                         close?&cloth:nullptr,planking?yard.board.side:0,detail);
             if (painting) ship_mesh::endPaint(vp,width,height);
             yard.guides(vp,width,height,!hideUI && (showPanel || !yard.planning));
@@ -1168,6 +1215,47 @@ int main(int argc, char** argv) {
                 ship_view::renderTracer(kClearView, bxo, byo, bzo, 0.6f, 0.86f, 0.42f, 0.12f); // weathered nav-buoy orange
                 ship_mesh::renderBoxSized(kClearView, bxo, byo + 0.41f, bzo, 0.24f, 0.30f, 0.24f, 0.98f, 0.91f, 0.75f, 0);
             }
+        }
+        // Include the last stroke or fitted piece, even on a window close
+        // with the shipwright hidden. Never discard a failed save silently.
+        if (interactive && buildMode) {
+            constexpr const char* warning="Could not save the editor draft";
+            yard.drafts.tick(yard,saveOnBlur);
+            if (!running) {
+                running=true;
+                action=YardAction::Quit;
+            }
+            if (action!=YardAction::Stay && !yard.drafts.flush(yard)) {
+                pendingExit=action;
+                action=YardAction::Stay;
+                ImGui::OpenPopup(warning);
+            }
+            if (pendingExit!=YardAction::Stay &&
+                ImGui::BeginPopupModal(warning,nullptr,ImGuiWindowFlags_AlwaysAutoResize)) {
+                ImGui::TextUnformatted("Your last edits may be lost.");
+                ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+490);
+                ImGui::TextWrapped("%s",yard.drafts.errorHint());
+                ImGui::PopTextWrapPos();
+                if (ImGui::Button("Keep editing")) {
+                    showPanel=true;
+                    pendingExit=YardAction::Stay;
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Retry") && yard.drafts.flush(yard)) action=pendingExit;
+                ImGui::SameLine();
+                if (ImGui::Button(pendingExit==YardAction::Quit ? "Quit without saving" : "Continue without saving"))
+                    action=pendingExit;
+                if (action!=YardAction::Stay || pendingExit==YardAction::Stay) {
+                    pendingExit=YardAction::Stay;
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndPopup();
+            }
+        }
+        if (action==YardAction::Quit) running=false;
+        else if (action!=YardAction::Stay) {
+            if (action==YardAction::ApplyPaint) cfg.paint=ship.paint=refit.shape.paint;
+            leaveYard(action==YardAction::Launch);
         }
         imgui_bgfx::endFrame(kImGuiView);
 

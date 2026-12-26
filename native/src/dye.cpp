@@ -36,7 +36,7 @@ bool DyePicker::panel(uint32_t& ink,float width) {
     // Place it over the toolbox so the user can compare against the cloth.
     SetNextWindowPos({std::max(4.f,a.x-12),std::max(4.f,a.y-318)},ImGuiCond_Appearing);
     PushStyleColor(ImGuiCol_PopupBg,ImVec4(.03f,.105f,.136f,1));
-    const bool open=BeginPopup("Choose dye");
+    open=BeginPopup("Choose dye");
     PopStyleColor();
     if (!open) return false;
     TextColored({1,.8f,.49f,1},"COLOR WHEEL");
@@ -78,7 +78,11 @@ bool DyePicker::panel(uint32_t& ink,float width) {
     }
     TextDisabled("Hex color");
     SetNextItemWidth(108);
-    InputText("##code",hex,sizeof(hex),ImGuiInputTextFlags_AutoSelectAll|ImGuiInputTextFlags_CharsUppercase);
+    auto printable=[](ImGuiInputTextCallbackData* data) {
+        return data->EventChar>=32 && data->EventChar<=126 ? 0 : 1;
+    };
+    InputText("##code",hex,sizeof(hex),ImGuiInputTextFlags_AutoSelectAll |
+              ImGuiInputTextFlags_CharsUppercase | ImGuiInputTextFlags_CallbackCharFilter,printable);
     const bool valid=parseHex(hex,ink);
     const bool submit=valid && IsItemDeactivated() && IsKeyPressed(ImGuiKey_Enter);
     SameLine();
@@ -88,16 +92,17 @@ bool DyePicker::panel(uint32_t& ink,float width) {
     if (!valid) TextColored({1,.65f,.46f,1},"Use #RGB or #RRGGBB");
     EndGroup();
     Separator();
-    if (Button("Eyedropper",{139,28})) { sample=true; CloseCurrentPopup(); }
+    if (Button("Eyedropper",{139,28})) { sample=true; open=false; }
     SameLine();
     if (Button("Cancel",{103,28}) || IsKeyPressed(ImGuiKey_Escape,false)) {
         ink=previous;
-        CloseCurrentPopup();
+        open=false;
     }
     SameLine();
     BeginDisabled(!valid);
-    if (Button("Done",{141,28}) || submit) CloseCurrentPopup();
+    if (Button("Done",{141,28}) || submit) open=false;
     EndDisabled();
+    if (!open) CloseCurrentPopup();
     EndPopup();
     return sample;
 }

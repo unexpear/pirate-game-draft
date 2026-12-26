@@ -3,10 +3,12 @@
 #include "stability.hpp"
 #include "ship_mesh.h"
 
-#include <SDL3/SDL.h>
+#include "editor_path.hpp"
+#include "design_io.hpp"
 #include <bx/math.h>
 #include <imgui.h>
 #include <cstring>
+#include <unordered_set>
 
 namespace shipyard {
 namespace {
@@ -18,24 +20,10 @@ constexpr ImU32 navy = IM_COL32(12, 39, 49, 255);
 constexpr double pitches[] = {0.1, 0.25, 0.5, 0};
 
 bool planFile(bool save, sea::ShipConfig& shape, sea::BuildTradition& tradition) {
-    char* dir = SDL_GetPrefPath("CayoPerdido", "SeaTrial");
-    if (!dir) return false;
-    const auto path = std::string(dir) + "shipyard.plan";
-    SDL_free(dir);
-    if (save) {
-        const auto data = blueprint(shape, tradition);
-        if (data.empty() || data.size()>sea::maxPlanSize) return false;
-        const auto tmp = path + ".tmp";
-        return SDL_SaveFile(tmp.c_str(), data.data(), data.size()) && SDL_RenamePath(tmp.c_str(), path.c_str());
-    }
-    SDL_PathInfo info{};
-    if (!SDL_GetPathInfo(path.c_str(),&info) || info.size>sea::maxPlanSize) return false;
-    size_t n = 0;
-    void* bytes = SDL_LoadFile(path.c_str(), &n);
-    if (!bytes) return false;
-    const bool ok = n <= sea::maxPlanSize && readBlueprint(std::string_view(static_cast<char*>(bytes), n), shape, tradition);
-    SDL_free(bytes);
-    return ok;
+    const auto path=editorPath("shipyard.plan");
+    if (save) return design_io::write(path,blueprint(shape,tradition),true,sea::maxPlanSize,true);
+    std::string bytes;
+    return design_io::read(path,bytes,sea::maxPlanSize) && readBlueprint(bytes,shape,tradition);
 }
 
 // Lofting table. Station handles on either side edit one shared half-breadth.
@@ -245,7 +233,7 @@ void stationTable(Workbench& yard) {
     }
 }
 
-void stationControls(Workbench& yard) {
+void stationControls(Workbench& yard,bool& keepSailOrder) {
     auto& plan=yard.refit.shape;
     const bool rig=yard.tool==Tool::Masts;
     auto& index = rig ? yard.mast : yard.rib;
@@ -301,7 +289,8 @@ void stationControls(Workbench& yard) {
             plan.masts[index].width=std::clamp(snap(w,pitch),1.5,10.0);
         });
         if (ImGui::Button("Balance rig")) {
-            yard.message = balanceRig(plan,pitch) ? "Rig shifted" : "No better shift";
+            keepSailOrder=balanceRig(plan,pitch);
+            yard.message = keepSailOrder ? "Rig shifted" : "No better shift";
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Move the whole rig to reduce steering pull. Preserve spacing and sail sizes.");
         ImGui::SameLine();
@@ -508,6 +497,27 @@ sea::Ship Workbench::display() const {
     return shown;
 }
 
+void Workbench::remember(const Edit& before) {
+    const bool dropping=undo.size()>=EditorDraft::historyLimit;
+    const bool prune=dropping || !redo.empty();
+    if (dropping) undo.erase(undo.begin());
+    undo.push_back(before);
+    redo.clear();
+    ++historyRevision;
+    // Deleting or replacing a row can retain a full-size floating patch.
+    // Release it as soon as its last undo or redo step is discarded.
+    if (!prune || brushes.layerMemories.empty()) return;
+    std::unordered_set<uint64_t> live;
+    auto collect=[&](const sea::Paint& art) {
+        for (const auto& sail:art.sails)
+            for (const auto& row:sail.layers) live.insert(row.editorId);
+        for (const auto& row:art.flag.layers) live.insert(row.editorId);
+    };
+    collect(refit.shape.paint);
+    for (const auto& frame:undo) collect(frame.plan.paint);
+    std::erase_if(brushes.layerMemories,[&](const auto& item){return !live.contains(item.first);});
+}
+
 void Workbench::begin(const sea::ShipConfig& cfg, const sea::Ship& ship) {
     refit.begin(cfg, ship);
     build.start(ship, build.tradition);
@@ -515,16 +525,18 @@ void Workbench::begin(const sea::ShipConfig& cfg, const sea::Ship& ship) {
     walk = placing = draggingEdit = false;
     grip=-1;
     rib=int(sea::ribLayout(cfg).size())/2;
-    mast=brushes.sail=0;
+    mast=0;
     board={};
     files={};
-    brushes.cancel();
+    brushes.resetCloths();
     ship_mesh::clearPaint();
     historyRequest=0;
+    historyRevision=0;
     undo.clear();
     redo.clear();
     message="";
     walker={};
+    drafts.begin(*this);
 }
 
 void Workbench::fit(int slot) {
@@ -533,14 +545,48 @@ void Workbench::fit(int slot) {
 
 Action Workbench::panel(const sea::ShipConfig& cfg, const sea::Ship& ship, bool& visible, int width, int height) {
     Action result = Action::Stay;
+    draftLoaded=false;
     const bool wide = sideDrawing(width,height);
     auto& plan = refit.shape;
-    const Edit before{plan,build.tradition,rib,mast,board,brushes.sail,brushes.flag,brushes.transform};
-    bool restored=false;
+    Edit before{plan,build.tradition,rib,mast,board,brushes.sail,brushes.flag,brushes.transform};
+    bool restored=false,planLoaded=false,keepSailOrder=false;
     const bool wasNaming=brushes.naming;
     brushes.naming=false;
     const bool shaping=!planning && !walk && !build.complete() && build.piece(refit.hull,build.placed).type=="plank";
     auto resetBrush=[&] { brushes.cancel(); ship_mesh::clearPaint(); };
+    auto pausePaint=[&] { brushes.pause(); files.cancelImport(); ship_mesh::clearPaint(); };
+    auto switchCloth=[&](int target) {
+        if (!brushes.switchCloth(target)) return;
+        ship_mesh::clearPaint();
+        if (flat()) closeView=true;
+    };
+    // Reproject the same selection and clone anchor when the cloth moves.
+    auto changeView=[&] { brushes.release(); ship_mesh::clearPaint(); };
+    auto zoomControls=[&] {
+        auto& paintView=brushes.view;
+        const auto offset=panelOffset(width,height);
+        const PaintViewport frame(width,height,offset);
+        auto zoom=[&](const char* text,float step) {
+            const float limit=step>0 ? PaintView::minZoom : PaintView::maxZoom;
+            ImGui::BeginDisabled(paintView.orbit.zoom==limit);
+            if (ImGui::Button(text,{33,0})) {
+                paintView.scroll(step,frame.cx,frame.cy,width,height,offset);
+                ship_mesh::clearPaint();
+            }
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+        };
+        zoom("-##zoom",-1);
+        ImGui::Text("%4.0f%%",100.f/paintView.orbit.zoom);
+        ImGui::SameLine();
+        zoom("+##zoom",1);
+        if (ImGui::Button("Fit  [F]",{-1,0})) {
+            paintView={};
+            ship_mesh::clearPaint();
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Reset the view for this cloth only.");
+        ImGui::TextDisabled("Wheel zoom   Middle drag pan");
+    };
     ImGui::SetNextWindowPos({14,14});
     ImGui::SetNextWindowSize({438,std::min(814.0f,height-28.0f)});
     ImGui::Begin("Shipwright    [Tab]", &visible, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
@@ -554,10 +600,9 @@ Action Workbench::panel(const sea::ShipConfig& cfg, const sea::Ship& ship, bool&
             if (tool==tab) ImGui::PushStyleColor(ImGuiCol_Button,ImVec4(0.11f,0.47f,0.46f,1));
             const bool choose = ImGui::Button(tabs[int(tab)],{button,30});
             if (tool==tab) ImGui::PopStyleColor();
-            if (choose) {
-                resetBrush();
-                if (tab==Tool::Paint && tool==Tool::Masts) brushes.flag=false;
-                if (tab==Tool::Paint && (tool==Tool::Masts || brushes.sail!=sea::jibIndex)) brushes.sail=mast;
+            if (choose && (tab!=tool || tab!=Tool::Paint)) {
+                if (painting()) pausePaint();
+                if (tab==Tool::Paint && tool==Tool::Masts) switchCloth(mast);
                 tool=tab;
                 placing=false;
                 grip=-1;
@@ -569,11 +614,7 @@ Action Workbench::panel(const sea::ShipConfig& cfg, const sea::Ship& ship, bool&
                 if (flag) ImGui::SameLine();
                 const bool active=brushes.flag==flag;
                 if (active) ImGui::PushStyleColor(ImGuiCol_Button,ImVec4(.11f,.47f,.46f,1));
-                if (ImGui::Button(flag?"Flag":"Sails",{70,0})) {
-                    brushes.flag=flag;
-                    if (flat()) closeView=true;
-                    resetBrush();
-                }
+                if (ImGui::Button(flag?"Flag":"Sails",{70,0})) switchCloth(flag ? flagIndex : brushes.sail);
                 if (active) ImGui::PopStyleColor();
             }
         } else {
@@ -588,25 +629,34 @@ Action Workbench::panel(const sea::ShipConfig& cfg, const sea::Ship& ship, bool&
                 following.push_back(before);
                 auto state=std::move(previous.back());
                 previous.pop_back();
+                ++historyRevision;
+                const bool sameStations=mast==state.mast && plan.masts.size()==state.plan.masts.size();
+                following.back().sails=brushes.reconcile(plan,state.plan,
+                    sameStations && plan.paint==state.plan.paint,state.sails);
                 plan=std::move(state.plan);
                 build.tradition=state.method;
                 rib=state.rib;
                 mast=state.mast;
                 board=state.board;
-                brushes.sail=state.sail;
-                brushes.flag=state.flag;
+                switchCloth(state.flag ? flagIndex : state.sail);
+                if (state.flag) brushes.sail=state.sail;
                 if (flat()) closeView=true;
                 placing=false;
                 restored=true;
                 message="";
-                resetBrush();
+                files.cancelImport();
+                ship_mesh::clearPaint();
                 if (painting() && state.transform.active()) {
-                    brushes.mode=PaintMode::Draw;
+                    brushes.pause();
+                    brushes.switchMode(PaintMode::Draw);
                     brushes.transform=std::move(state.transform);
                     brushes.transform.dragging=false;
                 }
             }
             ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("%zu step%s available   %s",previous.size(),previous.size()==1 ? "" : "s",
+                                  direction<0 ? "Ctrl+Z" : "Ctrl+Y");
         };
         history("Undo",undo,redo,-1);
         history("Redo",redo,undo,1);
@@ -615,23 +665,34 @@ Action Workbench::panel(const sea::ShipConfig& cfg, const sea::Ship& ship, bool&
         if (painting()) {
             ImGui::BeginDisabled(flat());
             if (ImGui::Checkbox("Close up",&closeView)) {
-                if (brushes.transform.active()) ship_mesh::clearPaint();
-                else resetBrush();
+                changeView();
             }
             ImGui::EndDisabled();
         } else ImGui::Checkbox("Guides",&grid);
 
+    }
+    // Restoring a draft installs its own history and assembly order. Don't
+    // run this frame's edit comparison against the previous ship.
+    if (drafts.panel(*this,cfg,ship)) {
+        draftLoaded=true;
+        ImGui::PopStyleVar();
+        ImGui::End();
+        return Action::Stay;
+    }
+    if (planning) {
         if (painting()) {
             const auto rig=sea::mastLayout(plan);
-            if (brushes.sail!=sea::jibIndex && brushes.sail>=int(rig.size())) brushes.sail=0;
+            if (brushes.sail!=sea::jibIndex && brushes.sail>=int(rig.size())) {
+                if (brushes.flag) brushes.sail=0;
+                else switchCloth(0);
+            }
             const bool flag=brushes.flag;
             auto& down=flag ? flagDown : sailDown;
             if (ImGui::Button(down ? (flag?"Rehang flag":"Rehang sail") :
                                   (flag?"Take down flag":"Take down sail"))) {
                 down=!down;
                 closeView=true;
-                if (brushes.transform.active()) ship_mesh::clearPaint();
-                else resetBrush();
+                changeView();
             }
             ImGui::SameLine();
             if (flag) ImGui::TextDisabled("Masthead flag");
@@ -640,14 +701,12 @@ Action Workbench::panel(const sea::ShipConfig& cfg, const sea::Ship& ship, bool&
                 if (ImGui::BeginCombo("##sail",PaintTools::sailName(brushes.sail))) {
                     for (int i=0;i<=int(rig.size());++i) {
                         const int id=i==int(rig.size()) ? sea::jibIndex : i;
-                        if (ImGui::Selectable(PaintTools::sailName(id),id==brushes.sail)) {
-                            brushes.sail=id;
-                            resetBrush();
-                        }
+                        if (ImGui::Selectable(PaintTools::sailName(id),id==brushes.sail)) switchCloth(id);
                     }
                     ImGui::EndCombo();
                 }
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Sails are numbered from stern to bow.");
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Sails are numbered from stern to bow.\n"
+                    "Each cloth remembers its view, selection and clone source.");
                 ImGui::SameLine();
                 int lockedTargets=0;
                 for (int i=0;i<=int(rig.size());++i) {
@@ -657,8 +716,8 @@ Action Workbench::panel(const sea::ShipConfig& cfg, const sea::Ship& ship, bool&
                 const bool allLocked=lockedTargets==int(rig.size());
                 ImGui::BeginDisabled(allLocked);
                 if (ImGui::Button("Copy to all",{-1,0})) {
-                    plan.paint.copyToAll(brushes.sail,int(rig.size()));
-                    resetBrush();
+                    brushes.copyToSails(plan.paint,int(rig.size()));
+                    ship_mesh::clearPaint();
                     message=lockedTargets ? "Copied to unlocked sails only" : "Copied to all sails";
                 }
                 ImGui::EndDisabled();
@@ -669,7 +728,9 @@ Action Workbench::panel(const sea::ShipConfig& cfg, const sea::Ship& ship, bool&
                                            "Ctrl+Z undoes the copy.");
                 }
             }
+            if (designs.panel(brushes,plan.paint,int(rig.size())) && flat()) closeView=true;
             if (!wide) {
+                if (closeView) zoomControls();
                 if (ImGui::Button("Layers & transform",{-1,0})) ImGui::OpenPopup("Layer controls");
                 ImGui::SetNextWindowSize({289,0});
                 ImGui::SetNextWindowSizeConstraints({289,0},{289,height-28.f});
@@ -729,6 +790,7 @@ Action Workbench::panel(const sea::ShipConfig& cfg, const sea::Ship& ship, bool&
             ImGui::SameLine();
             if (ImGui::Button("Try 16 m / 3 masts")) {
                 threeMaster(plan);
+                keepSailOrder=true;
                 rib=6;
                 mast=1;
                 tool=Tool::Masts;
@@ -741,15 +803,22 @@ Action Workbench::panel(const sea::ShipConfig& cfg, const sea::Ship& ship, bool&
             else if (tool==Tool::Ribs) ImGui::TextUnformatted("Drag a rib to move it. Pull ends to shape.");
             else ImGui::TextUnformatted("Drag a mast. Teal marks free deck space.");
             stationTable(*this);
-            stationControls(*this);
+            stationControls(*this,keepSailOrder);
         }
         ImGui::Separator();
         if (ImGui::Button("Save plan")) message=planFile(true,plan,build.tradition) ? "Saved locally" : "Save failed";
         ImGui::SameLine();
         if (ImGui::Button("Load plan")) {
-            const bool loaded = planFile(false,plan,build.tradition);
-            message=loaded ? "Plan loaded" : "No usable plan";
-            if (loaded) { resetBrush(); placing=false; mast=brushes.sail=0; rib=int(sea::ribLayout(plan).size())/2; }
+            planLoaded=planFile(false,plan,build.tradition);
+            message=planLoaded ? "Plan loaded" : "No usable plan";
+            if (planLoaded) {
+                brushes.resetCloths();
+                files.cancelImport();
+                ship_mesh::clearPaint();
+                placing=false;
+                mast=0;
+                rib=int(sea::ribLayout(plan).size())/2;
+            }
         }
         if (message[0]) {
             if (std::strlen(message)<21) ImGui::SameLine();
@@ -821,19 +890,27 @@ Action Workbench::panel(const sea::ShipConfig& cfg, const sea::Ship& ship, bool&
     if (planning && wide) {
         ImGui::SetNextWindowPos({width-303.0f,14});
         ImGui::SetNextWindowSizeConstraints({289,0},{289,height-28.0f});
-        ImGui::Begin("Drawing",nullptr,ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove |
+        // The sidebar reappears one frame after loading. Taking focus here
+        // would close a color picker just restored over the main toolbox.
+        ImGui::Begin("Drawing",nullptr,ImGuiWindowFlags_NoFocusOnAppearing |
+                                      ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove |
                                       ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize);
         if (painting()) {
             brushes.layers(plan.paint,int(sea::mastLayout(plan).size()));
             if (brushes.sail!=sea::jibIndex) mast=brushes.sail;
             if (flat()) closeView=true;
             ImGui::Separator();
+            if (closeView) zoomControls();
+            else ImGui::TextDisabled("Wheel  Zoom    F  Reset");
             ImGui::TextDisabled("Right drag to %s",flat()?"pan":"orbit");
-            ImGui::TextDisabled("Wheel  Zoom    F  Reset");
             if (brushes.transform.active()) ImGui::TextDisabled("Shift + move   Lock axis");
             else if ((brushes.flag ? plan.paint.flag.count() : plan.paint.sails[brushes.sail].count())>1)
                 ImGui::TextDisabled("Ctrl+G  Group   Ctrl+T  Move");
+            else if (brushes.mode==PaintMode::Draw && brushes.tool==Brush::Retouch &&
+                     brushes.retouchKind==RetouchKind::Clone)
+                ImGui::TextDisabled("Alt + click   Clone source");
             else ImGui::TextDisabled("Alt + click   Sample color");
+            if (brushes.selection.active()) ImGui::TextDisabled("Ctrl+D   Deselect");
             ImGui::TextDisabled("Ctrl+Z  Undo   Ctrl+Y  Redo");
             if (brushes.mode==PaintMode::Select) {
                 ImGui::TextDisabled("Ctrl+C  Copy   Ctrl+V  Paste");
@@ -850,6 +927,8 @@ Action Workbench::panel(const sea::ShipConfig& cfg, const sea::Ship& ship, bool&
     }
     // Save one change for the entire drag. Construction undo has its own
     // history, so merely inspecting a station keeps the work on the stocks.
+    if (!restored && !planLoaded && plan.masts!=before.plan.masts)
+        before.sails=brushes.reconcile(before.plan,plan,keepSailOrder);
     if (!restored && !plan.bends.empty() && plan.bends==before.plan.bends &&
         (plan.length!=before.plan.length || plan.ribs.size()!=before.plan.ribs.size()))
         sea::remapBends(plan,before.plan);
@@ -859,9 +938,7 @@ Action Workbench::panel(const sea::ShipConfig& cfg, const sea::Ship& ship, bool&
     const bool drawing=ImGui::IsMouseDown(0) || ImGui::IsMouseDown(1) || brushes.naming;
     if (planning && changed) {
         if (!restored && !draggingEdit) {
-            if (undo.size()==64) undo.erase(undo.begin());
-            undo.push_back(before);
-            redo.clear();
+            remember(before);
         }
         draggingEdit=drawing;
         auto old=before.plan;
@@ -883,10 +960,12 @@ Action Workbench::panel(const sea::ShipConfig& cfg, const sea::Ship& ship, bool&
     }
     if (!drawing) draggingEdit=false;
     if (painting()) {
+        const ImVec2 applySize{ImGui::GetContentRegionAvail().x-150,30};
         if (refit.changed(cfg) || plan.cargoMass!=ship.systems.cargo_mass) {
-            if (ImGui::Button("Return to build",{-1,30})) { resetBrush(); tool=Tool::Hull; }
-        } else if (ImGui::Button("Apply paint",{-1,30})) result=Action::ApplyPaint;
-        if (ImGui::Button("Cancel refit")) result=Action::Cancel;
+            if (ImGui::Button("Return to build",applySize)) { pausePaint(); tool=Tool::Hull; }
+        } else if (ImGui::Button("Apply paint",applySize)) result=Action::ApplyPaint;
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel refit",{-1,30})) result=Action::Cancel;
         ImGui::PopStyleVar();
         ImGui::End();
         return result;
@@ -905,8 +984,7 @@ Action Workbench::panel(const sea::ShipConfig& cfg, const sea::Ship& ship, bool&
     if (planning && p.gm<0.1) {
         if (ImGui::Button("Widen to steady")) {
             if (widenForStability(plan,report.stats.cargoMass,pitches[pitch])) {
-                undo.push_back(before);
-                redo.clear();
+                remember(before);
                 refit.reshape(cfg,ship,build.placed);
                 build.start(refit.hull,build.tradition);
             } else message="Try fuller bilges";

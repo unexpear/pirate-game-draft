@@ -154,6 +154,62 @@ to turn. Once the deck is laid, walk onto the gangplank or press **B** to
 cross. **Launch ship** applies the build. **Cancel refit** keeps your old
 ship and cargo.
 
+#### Save and resume a draft
+
+At the shipwright, **Save** (**Ctrl+S**) writes to the active manual slot
+or the first empty one. If all three are full and none is active, choose
+which slot to replace. **Drafts** shows the last two saves per slot and
+the last three autosaves.
+
+The yard autosaves when you pause editing for about 1.5 seconds or every
+12 seconds while you keep editing. It saves pending changes when the window
+loses focus, when you leave the yard or when you quit. If an autosave exists
+when you first open the yard, choose **Resume autosave** to continue.
+Opening the yard on its own leaves recovery copies untouched. A sudden
+shutdown can lose edits since the last completed write. If a draft fails
+its integrity check, the editor tries the preceding copy in that slot.
+**Drafts** → **Show earlier copies** lets you choose one yourself.
+
+Drafts restore the blueprint, assembly progress, tool tab, selected cloth
+and layers, active transform and whether the sails and flag were taken down.
+The painter saves the close-up zoom, pan and viewing angle separately
+for every square sail, the jib and the flag. Each layer on that cloth
+keeps its own pixel selection and clone source.
+Changing the view, tools or selection triggers autosave even before you
+make a mark. Voyage progress and damage stay outside the editor.
+
+- The active tool returns with its brush tip, sizes, opacity, both colors,
+  grid, mirror, fill, shape, gradient, bucket and retouch settings. Text
+  keeps the wording, typeface and size. Snap, guides and the faded preview
+  keep their settings too.
+- The selection outline, holes and copied pixels return. A pasted or moved
+  selection keeps its source pixels and the image underneath, so you can
+  resize or move it again. Clone stamp remembers the original sample point
+  on the active layer. A drag resumes with the mouse released.
+- Open color wheels and adjustment previews reopen. You can still cancel
+  a change or apply it. **Save plan** and exported designs contain the
+  artwork alone.
+
+The designer and painter share up to 64 undo and redo steps. A draft
+keeps both sides of the current edit. **Ctrl+Z** goes back and **Ctrl+Y**
+or **Ctrl+Shift+Z** goes forward. After an undo, a new edit replaces
+the redo branch. Moving through history requests an immediate autosave.
+Earlier drafts restore the history they contain and use default settings
+for tools they did not record.
+
+If you delete a layer, **Undo** brings back its artwork, selection, floating
+pixels and clone source. Undoing a mast removal restores the whole sail
+with its view and all its layers. Both work after reopening a manual save
+or autosave while the removal is still in history. Repeating **Redo** and
+**Undo** keeps any selection or sample changes you made before the second
+removal. A new mast in the same spot starts with a fresh painting view.
+
+The `drafts/` and `designs/` folders sit beside `shipyard.plan`.
+The draft format allows 256 MiB per file and 512 MiB of decoded history
+pixel buffers. If the history won't fit, autosave tries a shorter history
+with the nearest steps and shows a warning. This leaves the live history
+intact. Manual saves require the entire history.
+
 **Save plan** stores one design as `shipyard.plan` in the SDL preferences
 directory for `CayoPerdido/SeaTrial`. **Load plan** restores the ribs, plank
 curves, masts, dimensions, timber, guns, method and all cloth layers.
@@ -171,13 +227,20 @@ Cargo, damage, build progress and voyage rewards stay out of the plan.
 
 Open **Y → Paint**, choose **Sails** or **Flag**, and draw directly on the
 cloth. **Take down** lays it flat for detailed work. **Rehang** shows the
-same drawing on the rig. Right-drag to pan when flat or orbit when hung.
-Zoom with the wheel, press **F** to reset and **G** to toggle the guide grid.
+same drawing on the rig. In **Close up**, scroll over the detail you want
+to magnify or use the **−** and **+** buttons for 50% to 1600% zoom.
+Middle-drag to pan on hung or flat cloth. Right-drag to pan when flat
+or orbit when hung. **Fit** or **F** resets only the current cloth's view.
+**G** toggles the grid.
 Turn off **Close up** to check the full ship.
 
 Click a preview or use the sail menu to choose a square sail, numbered
-from stern to bow, or the triangular jib. The brush only marks the chosen
-cloth. Moving a mast carries its artwork with it. **Copy to all** replaces
+from stern to bow, or the triangular jib. Switch back to any sail or the
+flag to resume at the same spot. You can leave a pasted selection movable
+on one layer while working on another, even on a different cloth. Brush
+settings, colors and the clipboard stay shared.
+
+Moving a mast carries its artwork and view with it. **Copy to all** replaces
 the other sails with independent copies of every layer, including hidden
 ones. It skips sails with a locked layer or group. The jib shows the
 lower-left triangle of the design. The flag stays
@@ -188,10 +251,15 @@ Each sail and the flag can hold up to 12 layers and 12 groups. Use **Layers & tr
 on narrow screens. Click **+ New** for a transparent layer above the
 selected row or its group. The highest row paints over the others.
 
-- Click a row to edit it. Click the eye beside any layer to hide or show
-  it while keeping the same selection. A crossed eye marks a hidden layer.
-  Hidden layers and layers at 0% opacity cannot be painted.
-- **Duplicate** copies a layer. **Up** and **Down** change the order.
+- Click a row to restore its pixel selection and clone point. Hover over
+  another row to check what it remembers. Renaming and reordering keep
+  both with the layer. **Ctrl+D** clears only the active layer's selection.
+- Hiding, locking or selecting multiple layers suspends individual masks
+  and clone points. Show, unlock and select a single row to resume editing.
+  A crossed eye marks a hidden layer. Hidden layers and layers at 0%
+  opacity cannot be painted.
+- **Duplicate** copies a layer. New, duplicated and pasted layers start
+  without a selection or sample. **Up** and **Down** change the order.
   **Merge** combines the selected layer with the visible one below it.
 - Erase part of a layer or use **Clear** to reveal what is underneath.
   **Delete** removes the selected layer. One layer always remains.
@@ -244,6 +312,19 @@ selected row or its group. The highest row paints over the others.
   eye and padlock inside it. Copying just a subgroup leaves its parents
   behind. Pasting requires space for all the layers and groups.
 
+**Reuse and share a design**
+
+1. Select a group header and choose **Save group**. Enter up to 32 printable
+   ASCII characters with no leading or trailing spaces. Click **Save to library**.
+2. Open **Design library** on any ship, preview the design, choose a sail,
+   jib or flag and click **Place editable copy**. Each copy keeps its layers
+   and nested groups. If it would exceed 12 layers or 12 groups, choose
+   another cloth or confirm **Replace cloth artwork** on an unlocked cloth.
+3. **Export file** shares an editable `.saildesign`. Use **Import design**
+   or drop a file to preview it before placing or saving it. If the file
+   picker is unavailable, enable **Use file path**, enter a full path and
+   choose **Read file** or **Write new file**. Use a new filename when writing.
+
 **Copy and place one layer**
 
 1. Select a layer and click **Copy layer** (**Ctrl+Shift+C**). The copy
@@ -289,7 +370,7 @@ a layer again preserves its original detail.
 with a stencil, solid fill or PNG also replaces its source. **Merge** combines
 the two layers at the current resolution, including paint past the hems.
 
-With no rectangular selection, **Ctrl+C** copies the layer. **Ctrl+V**
+With no pixel selection, **Ctrl+C** copies the layer. **Ctrl+V**
 pastes the most recently copied layer or selection. The two dedicated
 layer shortcuts work even with an active selection.
 
@@ -309,27 +390,52 @@ Once you draw, switching between Ink, Watercolor and Bristle changes the
 next stroke and keeps the artwork intact. Pixel reduces the detail of a
 custom drawing. **Undo** restores the full resolution.
 
-- Use the pencil for a single pixel or choose a brush tip, size and opacity.
+- Use **Pencil** (**P**) for a single pixel, **Brush** (**B**) to choose
+  a tip, size and opacity, or **Eraser** (**E**) to reveal lower layers.
   **[** and **]** adjust size. Right-click a swatch to store a second
   color. **X** swaps the two colors.
 - Click the **hex code** beside the rainbow ring to open the color wheel.
   Pick a hue on the ring and a shade in the triangle. Drag the RGB sliders
   or Ctrl-click one to type a value from 0 to 255. You can also enter or
   paste a hex code such as `#13ACFC` or `#3CF`. **Copy** copies the full code.
-- Choose **Eyedropper** or hold **Alt** and click the cloth to sample dye.
+- Choose **Eyedropper** (**I**) or hold **Alt** and click the cloth to sample dye.
   The hex value combines visible layers before lighting and shadows.
-  The eyedropper returns to the drawing tool you were using.
-- **Mirror** repeats strokes across the centre. Use the bucket to fill
-  a closed area. Hold **Shift** while
-  dragging a line to snap in 45° steps, or to draw a square or circle.
-- **Text** previews up to ten uppercase letters, digits or symbols per
+  The eyedropper returns to your drawing tool. Clone stamp uses Alt-click
+  to set its source.
+- **Mirror** repeats strokes across the centre. Hold **Shift** to snap
+  lines to 45° steps or draw squares and circles. **Shapes** (**U**)
+  adds rounded rectangles, triangles, polygons, stars and arrows. Choose
+  3–12 sides or points. **Shift** locks proportions or snaps the arrow angle.
+- **Gradient** (**D**) blends the two swatches along a line, out from
+  a centre or on both sides of a line. Drag to set the start and end.
+  **Fade to clear** lets the existing artwork show through at the far end.
+- **Retouch** offers blur, smudge, sharpen and clone stamp. For **Clone
+  stamp** (**S**), Alt-click the source on the active layer or choose
+  **Set source** and click. Paint elsewhere to copy it. The gold marker
+  follows the sampled point as you move.
+- **Adjust** previews hue, saturation, brightness, contrast, grayscale
+  and inversion. Check **Before** to compare, then **Apply** to commit
+  one undoable edit. **Cancel** discards the preview.
+- **Text** (**T**) previews up to ten uppercase letters, digits or symbols per
   stamp. Choose **Serif**, **Round** or **Italic** and set the height,
   or use the block alphabet in Pixel. Drag to position and release to stamp.
-- **Select** a rectangle, then drag inside it to move it. Resize with the
-  width and height sliders, flip or rotate it. **Transparent** skips bare
+- **Select** a rectangle (**M**) or ellipse, draw a freehand loop with
+  **Lasso** (**L**) or click a color with **Magic wand** (**W**).
+  The wand and **Bucket** (**K**) match pixels on the active layer.
+  Increase **Tolerance** for similar shades and opacity. Uncheck
+  **Contiguous** to reach separate areas of the same color.
+- Hold **Shift** to add to the selection or **Ctrl** to subtract. Mix
+  shapes freely. For example, select an emblem with the wand, then
+  Ctrl-drag an ellipse to leave its centre untouched.
+- Choose a drawing tool while the outline is visible to edit only inside
+  it. This works with lettering, gradients, retouching and adjustments too.
+  **Fill** colors the entire selection. **Ctrl+Shift+I** inverts the
+  selection. **Ctrl+D** or **Done** removes the outline.
+- In **Select**, drag inside the outline to move the pixels. Resize with
+  the width and height sliders, flip or rotate. **Transparent** skips bare
   cloth when moving or pasting. **Ctrl+A/C/X/V** select all, copy, cut and
-  paste. You can copy between the sail and flag. **Delete** clears the
-  selection. **Ctrl+Z/Y** undo and redo edits.
+  paste. The shape and holes travel between sails and flags. **Delete**
+  removes the selected pixels. **Ctrl+Z/Y** undo and redo edits.
 - Import a PNG or drop it on the window to replace the selected layer.
   The image scales to fit and keeps its transparency. **Export PNG** saves
   the visible layers over the cloth as a single image. The **…** menu uses

@@ -33,7 +33,7 @@ struct Budget {
 
 bool validBox(const LayerBox& b) {
     return std::abs(b.x)<=65536 && std::abs(b.y)<=65536 && std::abs(b.angle)<=65536 &&
-           b.w>=1.f/8192 && b.w<=65536 && b.h>=1.f/8192 && b.h<=65536;
+           b.w>=LayerBox::minExtent && b.w<=65536 && b.h>=LayerBox::minExtent && b.h<=65536;
 }
 
 bool validCrop(const LayerBox& b) {
@@ -376,7 +376,7 @@ bool readLegacy(std::string_view text,Paint& parsed) {
     const size_t dot=text.find('.');
     if (dot==text.npos || !read(text.substr(0,dot),parsed.sails[0].current()) ||
         !read(text.substr(dot+1),parsed.flag.current())) return false;
-    for (int i=1;i<jibIndex;++i) parsed.sails[i]=parsed.sails[0];
+    for (int i=1;i<jibIndex;++i) parsed.sails[i].current()=parsed.sails[0].current();
     return true;
 }
 } // namespace

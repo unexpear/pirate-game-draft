@@ -4,6 +4,7 @@
 // meshes. Everything now goes through the bgfx shader pipeline (debugdraw is
 // gone).
 #include "ship_view.h"
+#include "paint_view.hpp"
 #include "voyage.hpp"
 
 #include "ship_model.hpp"
@@ -299,6 +300,7 @@ void renderBuildScene(uint16_t viewId, const sea::Ship& ship,
     // camera following the character on foot in the yard.
     const bx::Vec3 up = { 0.0f, 1.0f, 0.0f };
     bx::Vec3 eye = { 0.0f, 0.0f, 0.0f }, at = { 0.0f, 0.0f, 0.0f };
+    const shipyard::PaintViewport canvas(width,height,panelWidth);
     if (cloth) {
         auto target=*cloth;
         if (target.jib) {
@@ -312,14 +314,9 @@ void renderBuildScene(uint16_t viewId, const sea::Ship& ship,
         const float wind=-0.90f;
         const float normal=target.jib ? 1.57079633f : target.flag ? wind+1.57079633f : wind*0.5f;
         const float yaw=normal+(target.flat ? 0 : orbitAngle);
-        const bool split=width>=1060 && height>=500;
-        const float left=panelWidth>0 ? 452 : 0;
-        const float right=split && panelWidth>0 ? 303 : 0;
-        const float freeWidth=std::max(160.f,width-left-right);
-        panelWidth=left-right;
-        // Keep the visible canvas centred between the toolbox and previews.
-        const float span=std::max(target.height,target.width*height/freeWidth);
-        const float dist=1.13f*span*zoom+(target.flat || target.jib ? 0 : target.flag ? 0.2f : 0.15f*target.width);
+        // Fit the cloth at 100%. Magnification changes the projection below.
+        const float span=std::max(target.height,target.width*canvas.height/canvas.width);
+        const float dist=1.13f*span+(target.flat || target.jib ? 0 : target.flag ? 0.2f : 0.15f*target.width);
         const float extension=target.flag ? ship_mesh::flagWidth/2+ship_mesh::staffRadius : 0;
         at={extension*std::sin(wind),target.top-target.height/2,target.z+extension*std::cos(wind)};
         eye={at.x+std::sin(yaw)*dist,at.y+(target.flat?0:elevation)*dist,at.z+std::cos(yaw)*dist};
@@ -350,11 +347,8 @@ void renderBuildScene(uint16_t viewId, const sea::Ship& ship,
     const bgfx::Caps* caps = bgfx::getCaps();
     const float aspect = float(width) / float(height > 0 ? height : 1);
     bx::mtxProj(proj, 55.0f, aspect, 0.1f, 600.0f, caps->homogeneousDepth);
-    proj[8] += std::min(0.58f, panelWidth / width);
-    if (cloth && cloth->flat) {
-        proj[8]+=2*cloth->panX/width;
-        proj[9]-=2*cloth->panY/height;
-    }
+    if (cloth) canvas.apply(proj,zoom,cloth->panX,cloth->panY);
+    else proj[8] += std::min(0.58f, panelWidth / width);
     if (vp) bx::mtxMul(vp, view, proj);
     bgfx::setViewTransform(viewId, view, proj);
     bgfx::setViewRect(viewId, 0, 0, uint16_t(width), uint16_t(height));

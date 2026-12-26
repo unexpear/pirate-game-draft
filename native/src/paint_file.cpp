@@ -57,6 +57,11 @@ void PaintFiles::drop(const char* path,bool flag,int sail,int layer) {
     request->ready=true;
 }
 
+void PaintFiles::cancelImport() {
+    // An export already owns a snapshot, so a change of target is safe.
+    if (request && !request->saving) request.reset();
+}
+
 bool PaintFiles::panel(sea::Paint& art,bool flag,int sail) {
     using namespace ImGui;
     if (!flag && (sail<0 || sail>sea::jibIndex)) return false;

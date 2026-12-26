@@ -251,6 +251,14 @@ int main() {
     check(cornerPoint && close(cornerPoint->x,130) && close(cornerPoint->y,5) &&
           jib.hit(130,5,false,8,jibIndex).surface<0 && outside && close(outside->u,-.25f) && close(outside->v,1.5f),
           "A rectangular transform can reach the missing corner of a triangular jib and move beyond it");
+    const auto diagonal=jib.dragEdge(130,5,false,8,jibIndex,jibIndex);
+    const auto jibCorner=jib.dragEdge(-20,125,false,8,jibIndex,jibIndex);
+    const auto flagHem=screen.dragEdge(0,85,true,8,0,1);
+    check(diagonal.x==256 && diagonal.y==256 && jibCorner.x==0 && jibCorner.y==511 &&
+          flagHem.surface==1 && flagHem.x==0 && flagHem.y==287 && flagHem.fy==287,
+          "Overshooting an active drag clips to the jib diagonal or the full-resolution flag hem");
+    check(screen.dragEdge(16,16,false,8,0,0).surface<0 && screen.dragEdge(0,85,true,8,0,-1).surface<0,
+          "An overshoot cannot start a stroke or bypass a nearer piece of cloth");
 
     PaintProjection folded;
     folded.triangles.push_back({{0,0,1,0,0},{100,0,1,.5f,0},{100,100,1,.5f,1},1,false});

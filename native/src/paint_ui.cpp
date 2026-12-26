@@ -57,12 +57,19 @@ void drawOnShip(PaintTools& tools,sea::LayerStack<Rows>& stack) {
     const auto& io=GetIO();
     if (!IsMouseDown(ImGuiMouseButton_Left)) tools.release();
     tools.hoverX=tools.hoverY=-1;
-    if (io.WantCaptureMouse || IsMouseDown(ImGuiMouseButton_Right)) {
+    if (io.WantCaptureMouse || IsMouseDown(ImGuiMouseButton_Right) || IsMouseDown(ImGuiMouseButton_Middle)) {
         tools.lastX=-1;
         return;
     }
 
-    const auto hit=ship_mesh::paintHit(io.MousePos.x,io.MousePos.y,tools.flag,cloth.scale(),tools.sail);
+    auto hit=ship_mesh::paintHit(io.MousePos.x,io.MousePos.y,tools.flag,cloth.scale(),tools.sail);
+    const auto brush=tools.tool;
+    const bool shape=brush==Brush::Line || brush==Brush::Box || brush==Brush::Oval;
+    const bool usesEnd=tools.mode==PaintMode::Select || (tools.mode==PaintMode::Draw &&
+                       (shape || brush==Brush::Shape || brush==Brush::Gradient));
+    if (hit.surface<0 && tools.surface>=0 && usesEnd)
+        hit=ship_mesh::paintProjection().dragEdge(io.MousePos.x,io.MousePos.y,tools.flag,cloth.scale(),
+                                                 tools.sail,tools.surface);
     if (hit.surface<0 || (tools.surface>=0 && hit.surface!=tools.surface)) {
         tools.lastX=-1;
         return;
@@ -72,6 +79,19 @@ void drawOnShip(PaintTools& tools,sea::LayerStack<Rows>& stack) {
     SetMouseCursor(ImGuiMouseCursor_None);
     auto* d=GetForegroundDrawList();
     const bool press=IsMouseClicked(ImGuiMouseButton_Left);
+    const bool jib=!tools.flag && tools.sail==sea::jibIndex;
+    const bool clone=tools.mode==PaintMode::Draw && tools.tool==Brush::Retouch && tools.retouchKind==RetouchKind::Clone;
+    if (clone && (tools.choosingSource || io.KeyAlt) && tools.surface<0) {
+        d->AddCircle(io.MousePos,10,navy,24,4);
+        d->AddCircle(io.MousePos,10,gold,24,1.5f);
+        d->AddLine({io.MousePos.x-14,io.MousePos.y},{io.MousePos.x+14,io.MousePos.y},gold,1.5f);
+        d->AddLine({io.MousePos.x,io.MousePos.y-14},{io.MousePos.x,io.MousePos.y+14},gold,1.5f);
+        if (press) {
+            tools.retouch.setSource(hit.x,hit.y);
+            tools.choosingSource=false;
+        }
+        return;
+    }
     const bool dropper=tools.mode==PaintMode::Draw && tools.tool==Brush::Pick;
     if (dropper || (io.KeyAlt && tools.surface<0)) {
         // Sample unlit color, not the darkened RGB of a fold or a grid line.
@@ -95,10 +115,13 @@ void drawOnShip(PaintTools& tools,sea::LayerStack<Rows>& stack) {
     if (tools.mode==PaintMode::Select) {
         if (press) {
             tools.surface=hit.surface;
-            tools.selection.press(hit.x,hit.y);
+            tools.selecting.press(tools.selection,cloth,hit.x,hit.y,jib,io.KeyShift,io.KeyCtrl);
         }
-        if (tools.surface>=0) tools.selection.drag(cloth,hit.x,hit.y);
-        SetMouseCursor(tools.selection.contains(hit.x,hit.y) ? ImGuiMouseCursor_ResizeAll : ImGuiMouseCursor_Arrow);
+        if (tools.surface>=0) tools.selecting.drag(tools.selection,cloth,hit.x,hit.y);
+        const bool move=!io.KeyShift && !io.KeyCtrl && tools.selection.contains(hit.x,hit.y);
+        SetMouseCursor(move ? ImGuiMouseCursor_ResizeAll : ImGuiMouseCursor_Arrow);
+        if (io.KeyShift || io.KeyCtrl)
+            d->AddText({io.MousePos.x+12,io.MousePos.y-8},gold,io.KeyCtrl ? "-" : "+");
         return;
     }
     if (tools.mode==PaintMode::Text) {
@@ -114,6 +137,7 @@ void drawOnShip(PaintTools& tools,sea::LayerStack<Rows>& stack) {
             // Hovering must not dirty a drawing or consume undo history.
             auto proof=picture(cloth);
             tools.letters.stamp(proof,hit.x,hit.y,tools.ink);
+            restrictPaint(proof,cloth,tools.selection,jib);
             sea::Paint image;
             if constexpr (Rows==36) {
                 image.flag=stack;
@@ -126,16 +150,73 @@ void drawOnShip(PaintTools& tools,sea::LayerStack<Rows>& stack) {
         }
         return;
     }
-    const auto brush=tools.tool;
     const bool pixel=cloth.style==PaintStyle::Pixel;
-    const float diameter=(brush==Brush::Fill || brush==Brush::Pencil) ? 1 :
+    const float diameter=(brush==Brush::Fill || brush==Brush::Pencil || brush==Brush::Gradient) ? 1 :
                          pixel ? tools.radius*2+1 : tools.diameter;
     const float r=std::max(5.f,diameter*.5f*hit.scale);
     const auto color=brush==Brush::Erase ? sea::bareCloth : tools.ink;
     d->AddCircle(io.MousePos,r,navy,32,4);
     d->AddCircle(io.MousePos,r,IM_COL32_WHITE,32,1);
     d->AddCircleFilled(io.MousePos,2,swatch(color));
-    const bool shape=brush==Brush::Line || brush==Brush::Box || brush==Brush::Oval;
+    if (brush==Brush::Retouch) {
+        if (clone && !tools.retouch.hasSource()) return;
+        const bool changed=hit.x!=tools.lastX || hit.y!=tools.lastY;
+        if (press || (tools.surface>=0 && changed)) {
+            if (!cloth.painted()) cloth=picture(cloth);
+            if (press) {
+                tools.surface=hit.surface;
+                tools.retouch.begin(cloth.edit(),cloth.width(),cloth.height(),tools.retouchKind,
+                                    hit.x,hit.y,int(diameter),tools.opacity,pixel,tools.mirror,jib);
+            } else tools.retouch.drag(cloth.edit(),hit.x,hit.y,tools.lastX<0);
+            tools.lastX=hit.x;
+            tools.lastY=hit.y;
+        }
+        if (clone) {
+            const int x=tools.retouch.sourceX(),y=tools.retouch.sourceY();
+            if (x>=0 && y>=0 && x<cloth.width() && y<cloth.height() && (!jib || x<=y)) {
+                const auto point=ship_mesh::paintProjection().project((x+.5f)/cloth.width(),(y+.5f)/cloth.height(),
+                                                                       tools.flag,tools.sail);
+                if (point) {
+                    const ImVec2 at(point->x,point->y);
+                    d->AddCircle(at,8,navy,24,4);
+                    d->AddCircle(at,8,gold,24,2);
+                    d->AddCircleFilled(at,2,gold);
+                }
+            }
+        }
+        return;
+    }
+    if (brush==Brush::Shape || brush==Brush::Gradient) {
+        if (press) {
+            tools.surface=hit.surface;
+            tools.under=picture(cloth).pixels();
+            tools.startX=hit.x;
+            tools.startY=hit.y;
+        } else if (tools.surface<0) return;
+        int x=hit.x,y=hit.y;
+        if (brush==Brush::Shape) {
+            drawShape(cloth.edit(),tools.under,cloth.width(),cloth.height(),tools.shape,
+                      tools.startX,tools.startY,x,y,int(diameter),tools.ink,tools.filled,tools.mirror,
+                      tools.opacity,pixel,io.KeyShift);
+        } else {
+            if (io.KeyShift) constrainShape(Brush::Line,tools.startX,tools.startY,x,y,cloth.height(),cloth.width());
+            tools.gradient.draw(cloth.edit(),tools.under,cloth.width(),cloth.height(),
+                                tools.startX,tools.startY,x,y,tools.ink,tools.alternate,tools.opacity);
+            auto point=[&](int px,int py) {
+                return ship_mesh::paintProjection().project((px+.5f)/cloth.width(),(py+.5f)/cloth.height(),tools.flag,tools.sail);
+            };
+            const auto a=point(tools.startX,tools.startY),b=point(x,y);
+            if (a && b) {
+                const ImVec2 from(a->x,a->y),to(b->x,b->y);
+                d->AddLine(from,to,navy,3);
+                d->AddLine(from,to,IM_COL32_WHITE,1);
+                d->AddCircleFilled(from,5,swatch(tools.ink));
+                d->AddCircle(from,5,IM_COL32_WHITE,16,1.5f);
+                if (!tools.gradient.fade) d->AddCircleFilled(to,4,swatch(tools.alternate));
+            }
+        }
+        return;
+    }
     if (press) {
         tools.surface=hit.surface;
         tools.startX=tools.lastX=hit.x;
@@ -155,8 +236,10 @@ void drawOnShip(PaintTools& tools,sea::LayerStack<Rows>& stack) {
         const int y=tools.lastX<0 ? hit.y : tools.lastY;
         if (!shape && !press && x==hit.x && y==hit.y) return;
         if (shape) cloth.edit()=tools.under;
+        const auto mask=brush==Brush::Fill ? tools.selection.clothMask(cloth.width(),cloth.height()) : std::vector<uint8_t>{};
         paintStroke(cloth,brush,shape ? tools.startX : x,shape ? tools.startY : y,endX,endY,
-                    tools.radius,tools.ink,tools.mirror,tools.filled,tools.preset,tools.opacity,tools.under);
+                    tools.radius,tools.ink,tools.mirror,tools.filled,tools.preset,tools.opacity,tools.under,
+                    {tools.tolerance,tools.contiguous,jib,mask});
     } else {
         if (!shape && !press && tools.fx==hit.fx && tools.fy==hit.fy) return;
         if (!cloth.painted()) cloth=picture(cloth);
@@ -205,8 +288,10 @@ void selectionPanel(PaintTools& tools,auto& stack) {
     if (Button("Copy layers  [Ctrl+C]",{-1,0})) tools.layerAction=LayerAction::Copy;
     const std::string editLabel="Edit only   "+stack.selected().name+"###single";
     if (Button(editLabel.c_str(),{-1,0})) {
+        const auto previous=tools.layerTarget(stack);
         stack.select(stack.active,false,false,true);
-        tools.cancel();
+        tools.changeLayer(previous,stack);
+        ship_mesh::clearPaint();
     }
     if (IsItemHovered()) SetTooltip("Keep the group together and work on %s.",stack.selected().name.c_str());
     Separator();
@@ -237,8 +322,16 @@ void PaintTools::panel(sea::Paint& paint) {
         return;
     }
     const float w=GetContentRegionAvail().x;
-    constexpr const char* names[]={"Pencil","Brush","Eraser","Bucket","Eyedropper","Line","Rectangle","Ellipse"};
-    PushStyleVar(ImGuiStyleVar_ItemSpacing,{4,5});
+    constexpr const char* names[]={"Pencil","Brush","Eraser","Bucket","Eyedropper","Line","Rectangle","Ellipse",
+                                   "Gradient","Shapes","Retouch"};
+    constexpr const char* hints[]={
+        "Pencil [P]", "Brush [B]", "Eraser [E]", "Flood fill or replace matching colors [K].",
+        "Sample a color [I]. Alt-click with other tools except Clone stamp.",
+        "Hold Shift for 45 degree steps.", "Hold Shift for squares.", "Hold Shift for circles.",
+        "Drag a two-color or transparent gradient [D].",
+        "Rounded rectangles, triangles, polygons, stars and arrows [U].",
+        "Clone stamp [S], blur, smudge and sharpen."};
+    PushStyleVar(ImGuiStyleVar_ItemSpacing,{4,GetIO().DisplaySize.y<=730 ? 3.f : 5.f});
     const auto buttonWidth=std::floor((w-12)/4);
     PushStyleVar(ImGuiStyleVar_FramePadding,{2,5});
     auto& canvas=paint.sails[sail];
@@ -287,37 +380,44 @@ void PaintTools::panel(sea::Paint& paint) {
     const bool pixel=style==PaintStyle::Pixel;
     const int cols=flag ? paint.flag.current().width() : canvas.current().width();
     const int rows=flag ? paint.flag.current().height() : canvas.current().height();
-    auto chooseTool=[&](Brush next) {
-        cancel();
-        if (next==Brush::Pick && tool!=Brush::Pick) priorTool=tool;
-        mode=PaintMode::Draw;
-        tool=next;
-    };
-    for (int i=0; i<8; ++i) {
+    const bool jib=!flag && sail==sea::jibIndex;
+    if (resumePopup) {
+        resumePopup=false;
+        if (adjusting) OpenPopup("Adjust colors");
+        else if (picker.open) OpenPopup("Choose dye");
+    }
+    for (int i=0; i<int(std::size(names)); ++i) {
         if (i%4) SameLine();
         const bool active=mode==PaintMode::Draw && tool==Brush(i);
         if (active) PushStyleColor(ImGuiCol_Button,ImVec4(0.12f,0.51f,0.47f,1));
-        if (Button(names[i],{buttonWidth,28})) chooseTool(Brush(i));
-        if (Brush(i)==Brush::Pick && IsItemHovered()) SetTooltip("Sample the dye under the pointer, or Alt-click with any tool.");
+        if (Button(names[i],{buttonWidth,25})) chooseTool(Brush(i));
+        if (IsItemHovered(ImGuiHoveredFlags_DelayNormal)) SetTooltip("%s",hints[i]);
         if (active) PopStyleColor();
     }
+    SameLine();
+    if (Button("Adjust",{buttonWidth,25})) {
+        adjust={};
+        proof.reset();
+        showOriginal=false;
+        OpenPopup("Adjust colors");
+    }
+    if (IsItemHovered()) SetTooltip("Preview color adjustments on this selection or layer.");
     auto toggle=[&](PaintMode value,const char* label) {
         const bool on=mode==value;
         if (on) PushStyleColor(ImGuiCol_Button,ImVec4(0.12f,0.51f,0.47f,1));
-        if (Button(label,{std::floor((w-16)/5),26})) {
-            cancel();
-            mode=on ? PaintMode::Draw : value;
-        }
+        if (Button(label,{std::floor((w-16)/5),26})) switchMode(on ? PaintMode::Draw : value);
         if (on) PopStyleColor();
     };
-    auto command=[&](SelectAction use,const char* label,bool enabled=true,int count=5) {
+    auto command=[&](SelectAction use,const char* label,bool enabled,int columns=5) {
         BeginDisabled(!enabled);
-        if (Button(label,{std::floor((w-4*(count-1))/count),26})) action=use;
+        if (Button(label,{std::floor((w-4*(columns-1))/columns),26})) action=use;
         EndDisabled();
     };
     toggle(PaintMode::Select,"Select");
+    if (IsItemHovered()) SetTooltip("Rectangle [M], ellipse, lasso [L] and magic wand [W].");
     SameLine();
     toggle(PaintMode::Text,"Text");
+    if (IsItemHovered()) SetTooltip("Add lettering [T].");
     SameLine();
     command(SelectAction::Copy,"Copy",selection.active());
     SameLine();
@@ -325,24 +425,33 @@ void PaintTools::panel(sea::Paint& paint) {
     SameLine();
     command(SelectAction::Paste,"Paste",!selection.clipboard.empty());
     if (action==SelectAction::All || (action==SelectAction::Paste && !selection.clipboard.empty()))
-        mode=PaintMode::Select;
+        switchMode(PaintMode::Select);
     if (mode==PaintMode::Select) {
-        command(SelectAction::All,"All",true,6);
+        toolSettings(w,pixel);
+        command(SelectAction::FlipH,"Flip H",selection.active(),4);
         SameLine();
-        command(SelectAction::FlipH,"Flip H",selection.active(),6);
+        command(SelectAction::FlipV,"Flip V",selection.active(),4);
         SameLine();
-        command(SelectAction::FlipV,"Flip V",selection.active(),6);
+        command(SelectAction::Rotate,"Rotate",selection.active(),4);
         SameLine();
-        command(SelectAction::Rotate,"Rotate",selection.active(),6);
+        command(SelectAction::Delete,"Delete",selection.active(),4);
+    } else if (selection.active()) {
+        AlignTextToFramePadding();
+        TextColored({.5f,.93f,.79f,1},"Area  %d x %d",selection.w,selection.h);
         SameLine();
-        command(SelectAction::Delete,"Delete",selection.active(),6);
+        if (Button("Invert")) action=SelectAction::Invert;
         SameLine();
-        command(SelectAction::Done,"Done",true,6);
-        if (selection.active() && (action==SelectAction::Copy || action==SelectAction::Cut)) layerCopied=false;
-        if (flag) selection.apply(paint.flag.current(),action); else selection.apply(canvas.current(),action);
-        if (action==SelectAction::Done) mode=PaintMode::Draw;
+        if (Button("Deselect",{-1,0})) action=SelectAction::Done;
+        if (IsItemHovered()) SetTooltip("Deselect [Ctrl+D].");
     }
-    action=SelectAction::None;
+    if (action!=SelectAction::None) {
+        release();
+        if (selection.active() && (action==SelectAction::Copy || action==SelectAction::Cut)) layerCopied=false;
+        if (flag) selection.apply(paint.flag.current(),action); else selection.apply(canvas.current(),action,jib);
+        if (mode!=PaintMode::Select) selection.freeze();
+        else if (action==SelectAction::Done) switchMode(PaintMode::Draw);
+        action=SelectAction::None;
+    }
     PopStyleVar();
     if (mode==PaintMode::Text) letters.panel(style);
     if (mode==PaintMode::Select) {
@@ -366,7 +475,10 @@ void PaintTools::panel(sea::Paint& paint) {
         }
         if (IsItemHovered()) SetTooltip("Skip bare cloth when moving or pasting a design.");
     }
-    if (mode==PaintMode::Draw) {
+    if (mode==PaintMode::Draw &&
+        (tool==Brush::Fill || tool==Brush::Gradient || tool==Brush::Shape || tool==Brush::Retouch))
+        toolSettings(w,pixel);
+    else if (mode==PaintMode::Draw) {
         SetNextItemWidth(w-216);
         if (BeginCombo("##tip",brushTips[preset].name,ImGuiComboFlags_HeightLarge)) {
             for (int i=0;i<int(std::size(brushTips));++i) {
@@ -429,27 +541,44 @@ void PaintTools::panel(sea::Paint& paint) {
     Checkbox("Grid",&grid);
     ship_mesh::paintGrid(grid);
     SameLine();
-    if (Button("Solid")) {
-        replaceLayer();
-        if (flag) paint.flag.current().solid(ink); else canvas.current().solid(ink);
-    }
-    if (IsItemHovered()) SetTooltip("Cover this layer with the selected color.");
-    SameLine();
-    if (Button("Original")) {
-        replaceLayer();
-        if (flag) { paint.flag.current()={}; paint.flag.current().style=style; }
-        else {
-            canvas.current()={};
-            canvas.current().style=style;
-            if (sail==sea::jibIndex) canvas.current().stencilId=Pattern::Plain;
+    if (selection.active()) {
+        const bool opacityShown=mode==PaintMode::Draw;
+        if (Button(opacityShown ? "Fill selection" : "Fill",{opacityShown ? -1.f : 0.f,0})) {
+            selection.freeze();
+            auto fill=[&](uint32_t p){return overDye(p,ink,.01f*opacity);};
+            if (flag) editRegion(paint.flag.current(),selection,false,fill);
+            else editRegion(canvas.current(),selection,jib,fill);
         }
+        if (IsItemHovered()) SetTooltip("Fill the selection using the current opacity.");
+        if (!opacityShown) {
+            SameLine();
+            SetNextItemWidth(-1);
+            SliderInt("##fillOpacity",&opacity,1,100,"%d%%",ImGuiSliderFlags_AlwaysClamp);
+            if (IsItemHovered()) SetTooltip("Fill and brush opacity.");
+        }
+    } else {
+        if (Button("Solid")) {
+            replaceLayer();
+            if (flag) paint.flag.current().solid(ink); else canvas.current().solid(ink);
+        }
+        if (IsItemHovered()) SetTooltip("Cover this layer with the selected color.");
+        SameLine();
+        if (Button("Original")) {
+            replaceLayer();
+            if (flag) { paint.flag.current()={}; paint.flag.current().style=style; }
+            else {
+                canvas.current()={};
+                canvas.current().style=style;
+                if (sail==sea::jibIndex) canvas.current().stencilId=Pattern::Plain;
+            }
+        }
+        if (IsItemHovered()) SetTooltip("Restore the ship's original design on this layer.");
     }
-    if (IsItemHovered()) SetTooltip("Restore the ship's original design on this layer.");
     constexpr Pattern patterns[]={Pattern::Kraken,Pattern::Skull,Pattern::Sunset,Pattern::Wave,
                                  Pattern::Rose,Pattern::Compass,Pattern::Cross};
     constexpr const char* designs[]={"Kraken","Skull","Sunset","Wave","Rose","Compass","Cross"};
     const float tile=std::floor((w-24)/7);
-    for (int i=0;i<7;++i) {
+    for (int i=0;mode!=PaintMode::Select && !selection.active() && i<7;++i) {
         if (i) SameLine();
         const auto a=GetCursorScreenPos();
         if (InvisibleButton(designs[i],{tile,tile})) {
@@ -467,11 +596,19 @@ void PaintTools::panel(sea::Paint& paint) {
 
     EndDisabled();
     if (editable) {
-        if (flag) drawOnShip(*this,paint.flag); else drawOnShip(*this,canvas);
+        if (!adjustmentPanel(paint)) {
+            auto draw=[&](auto& stack) {
+                const auto before=stack.current();
+                drawOnShip(*this,stack);
+                if (mode!=PaintMode::Select) restrictPaint(stack.current(),before,selection,jib);
+            };
+            if (flag) draw(paint.flag); else draw(canvas);
+        }
         if (!(flag ? paint.flag.selected().updateInk(beforeFlag) : canvas.selected().updateInk(beforeSail))) {
             cancel();
             layerNotice="Use a new layer for this mark.";
         }
+        if (selection.active()) ship_mesh::paintSelection(selection.x,selection.y,selection.w,selection.h,selection.mask());
     }
     if (!editable) {
         auto reason=[](const auto& stack) {
@@ -486,11 +623,18 @@ void PaintTools::panel(sea::Paint& paint) {
     }
     else if (mode==PaintMode::Select) {
         if (selection.active()) {
-            ship_mesh::paintSelection(selection.x,selection.y,selection.w,selection.h);
-            TextColored({0.5f,0.93f,0.79f,1},"%d x %d    Drag inside to move.",selection.w,selection.h);
-        } else TextDisabled("Drag across the cloth to select.");
+            TextColored({0.5f,0.93f,0.79f,1},"Drag to move. Shift adds. Ctrl removes.");
+        } else if (selection.shape==SelectionShape::Wand) TextDisabled("Click a color to select matching pixels.");
+        else if (selection.shape==SelectionShape::Lasso) TextDisabled("Draw around the area. Release to close.");
+        else TextDisabled("Drag across the cloth to select.");
     } else if (mode==PaintMode::Text) TextDisabled("Click to stamp. Drag to position.");
     else if (tool==Brush::Pick) TextDisabled("Click a dye color to sample its hex code.");
+    else if (tool==Brush::Retouch && retouchKind==RetouchKind::Clone)
+        TextDisabled("%s",choosingSource ? "Click a point on the cloth to sample." :
+            retouch.hasSource() ? "Paint to clone. Alt-click to resample." : "Alt-click a source before painting.");
+    else if (tool==Brush::Gradient) TextDisabled("Drag to blend. Shift locks the angle.");
+    else if (tool==Brush::Shape) TextDisabled("Shift locks proportions or arrow angle.");
+    else if (tool==Brush::Fill) TextDisabled("Turn off Contiguous to replace a color.");
     else if (tool==Brush::Line) TextDisabled("Hold Shift to snap to 45 degrees.");
     else if (tool==Brush::Oval || tool==Brush::Box) TextDisabled(tool==Brush::Oval ?
         "Hold Shift for a circle." : "Hold Shift for a square.");

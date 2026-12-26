@@ -2,18 +2,13 @@
 #include "lofting.hpp"
 #include "paint_ui.hpp"
 #include "paint_file.hpp"
+#include "design_library.hpp"
+#include "draft_panel.hpp"
 
 namespace shipyard {
 
-enum class Action { Stay, Cancel, Launch, ApplyPaint };
+enum class Action { Stay, Cancel, Launch, ApplyPaint, Quit };
 enum class Tool { Hull, Ribs, Planks, Masts, Paint };
-
-struct Board {
-    int bay=3, row=1, side=1;
-    bool matches(const sea::Piece& p) const {
-        return p.type=="plank" && p.bay==bay && p.strake==row && (p.position.x<0?-1:1)==side;
-    }
-};
 
 struct Workbench {
     Refit refit;
@@ -25,6 +20,8 @@ struct Workbench {
     bool isolate=false;
     PaintTools brushes;
     PaintFiles files;
+    DesignLibrary designs;
+    DraftPanel drafts;
     bool sailDown=false, flagDown=false, closeView=true;
     bool painting() const { return planning && tool==Tool::Paint; }
     bool flat() const { return brushes.flag ? flagDown : sailDown; }
@@ -34,17 +31,11 @@ struct Workbench {
     const char* message = "";
     Walker walker;
 
-    struct Edit {
-        sea::ShipConfig plan;
-        sea::BuildTradition method;
-        int rib, mast;
-        Board board;
-        int sail;
-        bool flag;
-        LayerTransform transform;
-    };
+    using Edit=EditorEdit;
     std::vector<Edit> undo, redo;
-    bool draggingEdit = false;
+    bool draggingEdit = false, draftLoaded=false;
+    uint64_t historyRevision=0;
+    void remember(const Edit& before);
 
     void begin(const sea::ShipConfig& cfg, const sea::Ship& ship);
     Action panel(const sea::ShipConfig& cfg, const sea::Ship& ship, bool& visible, int width, int height);

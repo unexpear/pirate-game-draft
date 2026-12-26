@@ -20,6 +20,8 @@ inline bool parseHex(std::string_view text,uint32_t& dye) {
 struct DyePicker {
     char hex[16]{};
     uint32_t previous=0;
+    bool open=false;
+    bool operator==(const DyePicker&) const=default;
     void sync(uint32_t rgb) { std::snprintf(hex,sizeof(hex),"#%06X",unsigned(rgb)); }
     bool panel(uint32_t& ink,float width);
 };

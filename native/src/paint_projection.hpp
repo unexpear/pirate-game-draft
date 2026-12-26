@@ -32,6 +32,22 @@ struct PaintProjection {
         return map<false>(x,y,flag,sail);
     }
 
+    // Once a shape or selection has started, a single pointer event can
+    // overshoot the hem. Clip its endpoint in the same UV space as the ink.
+    // An in-bounds miss is occluded by another sheet and stays blocked.
+    PaintHit dragEdge(float x,float y,bool flag,int density,int sail,int surface) const {
+        if (surface<0 || (!flag && surface!=sail)) return {};
+        const auto point=unproject(x,y,flag,sail);
+        if (!point) return {};
+        float u=point->u,v=point->v;
+        if (!flag && sail==sea::jibIndex && u>v) u=v=.5f*u+.5f*v;
+        else if (u>=0 && u<=1 && v>=0 && v<=1) return {};
+        const int cols=sea::paintColumns*density,rows=(flag ? 36 : 64)*density;
+        const float col=std::clamp(u,0.f,1.f)*cols,row=std::clamp(v,0.f,1.f)*rows;
+        return {std::min(int(col),cols-1),std::min(int(row),rows-1),surface,1.f,
+                std::clamp(col-.5f,0.f,float(cols-1)),std::clamp(row-.5f,0.f,float(rows-1))};
+    }
+
     PaintHit hit(float x,float y,bool flag,int density=1,int sail=0) const {
         PaintHit result;
         if (!std::isfinite(x) || !std::isfinite(y)) return result;

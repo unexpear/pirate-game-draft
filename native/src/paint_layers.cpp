@@ -22,7 +22,15 @@ bool Layer<Rows>::operator==(const Layer& other) const {
 }
 
 template<int Rows>
-void Layer<Rows>::place(const shipyard::LayerRaster& source,const shipyard::LayerBox& box) {
+void Layer<Rows>::place(const shipyard::LayerRaster& source,const shipyard::LayerBox& requested) {
+    // A thin member can shrink below the saved format's precision when
+    // its group is scaled. Render and retain the same box, keeping the
+    // centre, rotation and all representable dimensions intact.
+    auto box=requested;
+    if (box.w>0 && box.h>0) {
+        box.w=std::max(box.w,shipyard::LayerBox::minExtent);
+        box.h=std::max(box.h,shipyard::LayerBox::minExtent);
+    }
     source.render(image,box);
     // The native, untransformed image already holds all the original data.
     const auto* native=std::get_if<Painting<Rows>>(&source.original);
@@ -342,6 +350,7 @@ bool LayerStack<Rows>::add(bool duplicate) {
     Layer<Rows> layer;
     if (duplicate) {
         layer=layers[active];
+        layer.editorId=nextLayerId();
         layer.group=0;
         layer.name=layer.name.substr(0,19)+" copy";
     } else {
@@ -448,8 +457,11 @@ template<int Rows>
 bool LayerStack<Rows>::mergeDown() {
     if (!active || locked(active) || locked(active-1) || !visible(active) || !visible(active-1)) return false;
     auto& lower=layers[active-1];
-    if (overhang(lower) || overhang(selected()))
-        return mergeExtended(lower,selected()) && remove();
+    if (overhang(lower) || overhang(selected())) {
+        if (!mergeExtended(lower,selected())) return false;
+        lower.editorId=nextLayerId();
+        return remove();
+    }
     // No backing cloth here. Any clear regions still reveal lower layers.
     Painting<Rows> combined;
     combined.style=current().style;
@@ -459,6 +471,9 @@ bool LayerStack<Rows>::mergeDown() {
     lower.image=std::move(combined);
     lower.placement.reset();
     lower.opacity=100;
+    // A merge creates new artwork. Both original layers and any lifted
+    // pixels still belong to the pre-merge history frame.
+    lower.editorId=nextLayerId();
     return remove();
 }
 
@@ -474,6 +489,7 @@ void LayerStack<Rows>::setStyle(PaintStyle style) {
     if (hasLocks()) return;
     for (auto& layer:layers) {
         if (layer.image.style==style) continue;
+        if (layer.image.scale()!=paintScale(style)) layer.editorId=nextLayerId();
         if (!layer.placement) {
             shipyard::changeStyle(layer.image,style);
             continue;
@@ -499,6 +515,7 @@ void Paint::copyToAll(int source,int mastCount) {
     for (int i=0;i<=jibIndex;++i)
         if (i!=source && (i<mastCount || i==jibIndex) && !sails[i].hasLocks()) {
             sails[i]=sails[source];
+            for (auto& layer:sails[i].layers) layer.editorId=nextLayerId();
             sails[i].multi=sails[i].focusGroup=0;
         }
 }
