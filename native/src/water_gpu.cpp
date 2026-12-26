@@ -4,11 +4,15 @@
 #include "island_terrain.hpp"
 #include "ship_model.hpp" // sea::Wave
 #include "shadow_gpu.h"
+#include "sky_gpu.h"
 
 #include <bgfx/bgfx.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <numbers>
+#include <random>
 
 #include "shader_program.h"
 #include "vs_water.sc.bin.h"
@@ -39,10 +43,69 @@ bgfx::UniformHandle u_lightDir = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle u_camPos = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle u_landCut = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle u_fog = BGFX_INVALID_HANDLE;
+bgfx::UniformHandle u_wind = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle u_ship = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle u_shipDyn = BGFX_INVALID_HANDLE;
+bgfx::UniformHandle u_wake = BGFX_INVALID_HANDLE;
+bgfx::UniformHandle u_wakeBounds = BGFX_INVALID_HANDLE;
+bgfx::TextureHandle s_detail = BGFX_INVALID_HANDLE;
+bgfx::UniformHandle s_detailSampler = BGFX_INVALID_HANDLE;
 bgfx::TextureHandle s_seabed = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle s_seabedSampler = BGFX_INVALID_HANDLE;
+
+// Two reads from one seamless tile give the water moving short waves, foam
+// breakup and fine caustic lines. Integer frequencies wrap on both axes.
+bgfx::TextureHandle makeDetail() {
+    constexpr int size = 256;
+    float sine[size];
+    for (int i = 0; i < size; ++i) sine[i] = std::sin(2 * std::numbers::pi_v<float> * i / size);
+    std::mt19937 rng(31917);
+    struct Train { int x, z, phase; float nx, nz; };
+    Train trains[32];
+    for (auto& w : trains) {
+        const int x = 6 + int(rng() % 27), z = int(rng() % 33) - 16;
+        const float k = std::sqrt(float(x * x + z * z));
+        w = {x, z, int(rng() % size), x / k, z / k};
+    }
+    bgfx::TextureInfo info;
+    bgfx::calcTextureSize(info, size, size, 1, false, true, 1, bgfx::TextureFormat::RGBA8);
+    const bgfx::Memory* data = bgfx::alloc(info.storageSize);
+    uint8_t* level = data->data;
+    auto pack = [](float x) { return uint8_t(std::clamp(127.5f + 14.0f * x, 0.0f, 255.0f) + 0.5f); };
+    for (int z = 0; z < size; ++z) {
+        for (int x = 0; x < size; ++x) {
+            float dx = 0, dz = 0, height = 0, focus = 0;
+            for (const auto& w : trains) {
+                const int i = (w.x * x + w.z * z + w.phase) & (size - 1);
+                const float slope = sine[(i + size / 4) & (size - 1)];
+                dx += w.nx * slope;
+                dz += w.nz * slope;
+                height += sine[i];
+                if (w.x < 16) focus += sine[i];
+            }
+            uint8_t* pixel = level + 4 * (z * size + x);
+            pixel[0] = pack(dx);
+            pixel[1] = pack(dz);
+            pixel[2] = pack(height);
+            pixel[3] = uint8_t(255.0f / (1.0f + 5.0f * focus * focus));
+        }
+    }
+    // A box-filtered mip chain keeps specular glints stable at grazing angles.
+    for (int n = size; n > 1; n /= 2) {
+        uint8_t* next = level + 4 * n * n;
+        for (int y = 0; y < n / 2; ++y) {
+            for (int x = 0; x < n / 2; ++x) {
+                for (int c = 0; c < 4; ++c) {
+                    const uint8_t* p = level + 8 * (y * n + x) + c;
+                    const int sum = p[0] + p[4] + p[4 * n] + p[4 * n + 4];
+                    next[4 * (y * (n / 2) + x) + c] = uint8_t((sum + 2) / 4);
+                }
+            }
+        }
+        level = next;
+    }
+    return bgfx::createTexture2D(size, size, true, 1, bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_NONE, data);
+}
 
 // Sample the same 140 cells as island_gpu so surf follows the beach, even at
 // the inlets. R8 covers -12 to +3 metres with about 6 cm of precision.
@@ -60,6 +123,46 @@ bgfx::TextureHandle makeSeabed() {
     }
     return bgfx::createTexture2D(size, size, false, 1, bgfx::TextureFormat::R8,
         BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP, bgfx::copy(bed.data(), uint32_t(bed.size())));
+}
+
+// Match the two hulls and 12 samples per hull in fs_water.sc.
+constexpr int kWakeCount = 2;
+constexpr int kPointCount = int(sea::WakeTrail::Points{}.size());
+static_assert(kPointCount == 12);
+
+void bindWakes(std::span<const sea::WakeTrail> wakes, float x, float z, float windDir) {
+    using Vec4 = std::array<float, 4>;
+    std::array<Vec4, kWakeCount> hulls{}, positions{}, bounds{};
+    std::array<sea::WakeTrail::Points, kWakeCount> trails{};
+    int n = 0;
+    for (const auto& wake : wakes) {
+        if (n == kWakeCount) break;
+        const auto points = wake.points(x, z);
+        if (points[0][2] < 0) continue;
+        const float beam = wake.halfBeam(), length = wake.halfLength();
+        hulls[n] = {std::sin(wake.heading()), std::cos(wake.heading()), length, beam};
+        positions[n] = {wake.x() - x, wake.z() - z, wake.strength(), 0};
+        trails[n] = points;
+        // Skip all segment work beyond the spreading stern wash.
+        auto& box = bounds[n];
+        box = {points[0][0], points[0][1], points[0][0], points[0][1]};
+        for (const auto& p : points) {
+            if (p[2] < 0) break;
+            const float margin = 1.6f * beam + 2.1f * p[2] + 1.0f;
+            for (int i = 0; i < 2; ++i) {
+                box[i] = std::min(box[i], p[i] - margin);
+                box[i + 2] = std::max(box[i + 2], p[i] + margin);
+            }
+        }
+        ++n;
+    }
+    const float wind[4] = {std::sin(windDir), std::cos(windDir), float(n), 0};
+    bgfx::setUniform(u_wind, wind);
+    if (!n) return;
+    bgfx::setUniform(u_ship, hulls.data(), kWakeCount);
+    bgfx::setUniform(u_shipDyn, positions.data(), kWakeCount);
+    bgfx::setUniform(u_wake, trails.data(), kWakeCount * kPointCount);
+    bgfx::setUniform(u_wakeBounds, bounds.data(), kWakeCount);
 }
 
 void destroyIfValid(bgfx::UniformHandle& h) { if (bgfx::isValid(h)) { bgfx::destroy(h); h = BGFX_INVALID_HANDLE; } }
@@ -106,8 +209,13 @@ void init() {
     u_camPos = bgfx::createUniform("u_camPos", bgfx::UniformType::Vec4);
     u_landCut = bgfx::createUniform("u_landCut", bgfx::UniformType::Vec4);
     u_fog = bgfx::createUniform("u_fog", bgfx::UniformType::Vec4);
-    u_ship = bgfx::createUniform("u_ship", bgfx::UniformType::Vec4);
-    u_shipDyn = bgfx::createUniform("u_shipDyn", bgfx::UniformType::Vec4);
+    u_wind = bgfx::createUniform("u_wind", bgfx::UniformType::Vec4);
+    u_ship = bgfx::createUniform("u_ship", bgfx::UniformType::Vec4, kWakeCount);
+    u_shipDyn = bgfx::createUniform("u_shipDyn", bgfx::UniformType::Vec4, kWakeCount);
+    u_wake = bgfx::createUniform("u_wake", bgfx::UniformType::Vec4, kWakeCount * kPointCount);
+    u_wakeBounds = bgfx::createUniform("u_wakeBounds", bgfx::UniformType::Vec4, kWakeCount);
+    s_detailSampler = bgfx::createUniform("s_waterDetail", bgfx::UniformType::Sampler);
+    s_detail = makeDetail();
     s_seabedSampler = bgfx::createUniform("s_seabed", bgfx::UniformType::Sampler);
     s_seabed = makeSeabed();
 }
@@ -121,8 +229,13 @@ void shutdown() {
     destroyIfValid(u_camPos);
     destroyIfValid(u_landCut);
     destroyIfValid(u_fog);
+    destroyIfValid(u_wind);
     destroyIfValid(u_ship);
     destroyIfValid(u_shipDyn);
+    destroyIfValid(u_wake);
+    destroyIfValid(u_wakeBounds);
+    destroyIfValid(s_detailSampler);
+    if (bgfx::isValid(s_detail)) { bgfx::destroy(s_detail); s_detail = BGFX_INVALID_HANDLE; }
     destroyIfValid(s_seabedSampler);
     if (bgfx::isValid(s_seabed)) { bgfx::destroy(s_seabed); s_seabed = BGFX_INVALID_HANDLE; }
     if (bgfx::isValid(s_program)) { bgfx::destroy(s_program); s_program = BGFX_INVALID_HANDLE; }
@@ -133,7 +246,7 @@ void shutdown() {
 void render(uint16_t viewId, const std::vector<sea::Wave>& waves, float t,
             float eyeX, float eyeY, float eyeZ, float offsetX, float offsetZ,
             float cutX, float cutZ, float cutR,
-            float shipSin, float shipCos, float shipHalfLen, float shipHalfBeam, float shipSpeed) {
+            float windDir, std::span<const sea::WakeTrail> wakes) {
     float waveA[6][4] = {};
     float waveB[6][4] = {};
     const int n = int(waves.size() < 6 ? waves.size() : 6);
@@ -159,19 +272,17 @@ void render(uint16_t viewId, const std::vector<sea::Wave>& waves, float t,
     bgfx::setUniform(u_lightDir, lightV);
     const float camV[4] = { eyeX, eyeY, eyeZ, 0.0f };
     bgfx::setUniform(u_camPos, camV);
-    // No terrain in the separate Build scene. Align the outer terrain
-    // vertices with the first and last texel centres in Sail.
+    // Align the outer terrain vertices with the first and last texel centres.
     constexpr float bedUvScale = kBedCells / ((kBedCells + 1) * 2.0f * island_terrain::extent);
-    const float cutV[4] = { cutX, cutZ, cutR, shipHalfLen > 0 && cutR > 0 ? bedUvScale : 0.0f };
+    const float cutV[4] = { cutX, cutZ, cutR, cutR > 0 ? bedUvScale : 0.0f };
     bgfx::setUniform(u_landCut, cutV);
+    sky_gpu::bind(t);
+    bgfx::setTexture(1, s_detailSampler, s_detail);
     bgfx::setTexture(3, s_seabedSampler, s_seabed);
     // Horizon fog: colour matches the sky horizon (sky_gpu), far ~ grid reach.
-    const float fogV[4] = { 0.90f, 0.85f, 0.74f, 230.0f };
+    const float fogV[4] = { sky_gpu::horizon[0], sky_gpu::horizon[1], sky_gpu::horizon[2], 230.0f };
     bgfx::setUniform(u_fog, fogV);
-    const float shipV[4] = { shipSin, shipCos, shipHalfLen, shipHalfBeam };
-    bgfx::setUniform(u_ship, shipV);
-    const float shipDynV[4] = { shipSpeed, t, 0.0f, 0.0f };
-    bgfx::setUniform(u_shipDyn, shipDynV);
+    bindWakes(wakes, offsetX, offsetZ, windDir);
 
     shadow::bindRead(4);
     bgfx::setVertexBuffer(0, s_vbh);

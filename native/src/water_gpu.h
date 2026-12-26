@@ -6,7 +6,10 @@
 // in the build dir (bgfx_compile_shaders, DXBC or SPIR-V).
 #pragma once
 
+#include "wake.hpp"
+
 #include <cstdint>
+#include <span>
 #include <vector>
 
 namespace sea { struct Wave; }
@@ -19,12 +22,11 @@ void shutdown();
 // Submit the water surface on `viewId` (which must already have its camera set).
 // `eye*` feeds the fresnel/specular term; `offset*` is the ship's virtual world
 // position so the ocean scrolls as it sails. `cut*` carves a circular hole in
-// the sea (world XZ centre + radius) so land isn't drawn over water — pass a
-// radius <= 0 for open ocean with no cutout.
+// the sea (world XZ centre + radius) and anchors the island's depth map.
+// Pass radius <= 0 for open ocean. Only a ship underway leaves a trail.
 void render(uint16_t viewId, const std::vector<sea::Wave>& waves, float timeSec,
             float eyeX, float eyeY, float eyeZ, float offsetX, float offsetZ,
             float cutX = 0.0f, float cutZ = 0.0f, float cutR = 0.0f,
-            float shipSin = 0.0f, float shipCos = 0.0f, float shipHalfLen = 0.0f,
-            float shipHalfBeam = 0.0f, float shipSpeed = 0.0f);
+            float windDir = 1.65f, std::span<const sea::WakeTrail> wakes = {});
 
 } // namespace water_gpu

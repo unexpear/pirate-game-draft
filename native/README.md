@@ -66,6 +66,17 @@ cmake --build native/build-msvc --config Release --parallel 4
 | Tab | Toggle the ship log or the yard panel. |
 | Esc | Quit. |
 
+### Read the water
+
+Pale turquoise marks the submerged shelf around Cayo Perdido. White foam
+follows the water's edge as each swell runs up the beach. Check your draft
+before crossing the shallows. A loaded ship can ground farther from shore.
+
+Both ships leave a wake that follows their course through a turn. Its
+strength depends on speed and the hull's length and beam at the waterline.
+Furl the sails with **S** and watch the foam spread and fade behind you
+over the next eight seconds.
+
 ### Visit Cayo Perdido
 
 From the starting position, keep the initial half sail and course until **E Go
@@ -498,6 +509,7 @@ from the Windows build above.
 
 ```sh
 ./native/build-linux/sea_trial --shot sail.png --hud
+./native/build-linux/sea_trial --shot wakes.png --pos 0 -19 --head 0.12 --shot-frames 432 --cam 25 18 -15 3 2 5
 ./native/build-linux/sea_trial --shot yard.png --scene build --head 2.15 --hud
 ./native/build-linux/sea_trial --shot planks.png --scene build --head 2.15 --pieces 47 --hud
 ./native/build-linux/sea_trial --shot pier.png --scene town --hud
@@ -510,6 +522,7 @@ from the Windows build above.
 - `--scene town` interprets `--pos` in island-local metres and `--head` as the captain’s direction.
 - `--noshadow` disables cast shadows.
 - `--pos X Z` and `--head RADIANS` set the initial sailing position and heading for a shot.
+- `--cam EX EY EZ AX AY AZ` sets the eye and target in metres relative to the player ship in the sailing view.
 - `--isolate ID --iview 0..5` frames one building on flat ground. Use the ID from `--list-buildings`.
 - `--frames N` exits after a short test run. Use `--shot-frames N` to set the frame count for a capture.
 

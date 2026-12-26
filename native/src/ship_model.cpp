@@ -859,7 +859,7 @@ std::vector<Wave> makeWaveField(const std::string& seed) {
 }
 
 WaterSample sampleWater(const std::vector<Wave>& waves, double x, double z, double t) {
-    double height = 0, dx = 0, dz = 0;
+    double height = 0, dx = 0, dz = 0, verticalRate = 0;
     for (const auto& w : waves) {
         const double dirX = std::cos(w.direction);
         const double dirZ = std::sin(w.direction);
@@ -867,11 +867,18 @@ WaterSample sampleWater(const std::vector<Wave>& waves, double x, double z, doub
         const double f = k * (dirX * x + dirZ * z) + w.phase + t * w.speed;
         const double s = std::sin(f);
         const double c = std::cos(f);
-        height += w.amplitude * s;
-        dx += w.amplitude * k * dirX * c;
-        dz += w.amplitude * k * dirZ * c;
+        // Second-order Stokes profile, mirrored in vs_water.sc. The harmonic
+        // sin(f)^2 - 1/2 sharpens crests without changing mean sea level or
+        // peak-to-trough height. Limit steepness to prevent secondary crests.
+        const double ak = w.amplitude * k;
+        const double steepness = clampd(ak, -0.4, 0.4);
+        height += w.amplitude * (s + steepness * (s * s - 0.5));
+        const double derivative = w.amplitude * c * (1.0 + 2.0 * steepness * s);
+        dx += dirX * k * derivative;
+        dz += dirZ * k * derivative;
+        verticalRate += w.speed * derivative;
     }
-    return { height, dx, dz };
+    return { height, dx, dz, verticalRate };
 }
 
 FloatPose computeFloatPose(const Ship& ship, const std::vector<Wave>& waves, double t,
@@ -1776,7 +1783,8 @@ std::vector<TestResult> runSelfTest() {
     const auto waves = makeWaveField("self-test-deterministic");
     const WaterSample s1 = sampleWater(waves, 12.3, -4.5, 9.1);
     const WaterSample s2 = sampleWater(waves, 12.3, -4.5, 9.1);
-    const bool det = eq(s1.height, s2.height) && eq(s1.slopeX, s2.slopeX) && eq(s1.slopeZ, s2.slopeZ);
+    const bool det = eq(s1.height, s2.height) && eq(s1.slopeX, s2.slopeX) && eq(s1.slopeZ, s2.slopeZ)
+                  && eq(s1.verticalRate, s2.verticalRate);
     push("Water sampling is deterministic for same seed/time/position", det, det ? "" : "non-deterministic");
 
     const std::string ser = serialize(base);

@@ -2,6 +2,14 @@
 
 Shared subsystem. Sail mode's combat/diving and Build mode's sea trials both sit on top of it. Originally the project's biggest technical risk — see [risks.md](risks.md). The weight-vs-score buoyancy decision and the 2016 perf target tame most of it.
 
+## Current native implementation
+
+The native game samples six seeded wave trains. Each includes a second-order Stokes harmonic that sharpens the crest and broadens the trough. [The CPU sampler](native/src/ship_model.cpp) and [water vertex shader](native/shaders/vs_water.sc) use the same height, slope and vertical rate at a fixed world position. The hull rides nine samples across its loaded waterline. Small ripples, reflections and foam affect the appearance of the surface only.
+
+Sail, town and shipyard views sample the island height field for water colour and breaking surf. The player and patrol each keep [eight seconds of stern positions](native/src/wake.hpp) in world space. The renderer uses the speed and hull proportions at emission to vary the wash, then spreads and fades it with age. A refit, teleport or voyage reset clears the affected trail.
+
+The remaining sections describe the broader design and performance targets.
+
 ---
 
 ## Requirements

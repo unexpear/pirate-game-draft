@@ -25,10 +25,6 @@
 
 namespace ship_view {
 
-// Shared sky/atmosphere palette (sky gradient + water horizon fog match).
-static const float kSkyTop[3]     = { 0.17f, 0.43f, 0.68f }; // clear day-blue zenith
-static const float kSkyHorizon[3] = { 0.90f, 0.85f, 0.74f }; // warm pale daylight haze
-
 void init() {
     sky_gpu::init();
     water_gpu::init();
@@ -127,7 +123,7 @@ void render(uint16_t viewId, const sea::Ship& ship, const std::vector<sea::Wave>
             const sea::FloatPose& pose, float timeSec, float heading,
             float worldX, float worldZ, float windDir, float sailFullness,
             int width, int height, float heelScale,
-            float cutWorldX, float cutWorldZ, float cutR, float speed, sea::Orbit camera,
+            float cutWorldX, float cutWorldZ, float cutR, std::span<const sea::WakeTrail> wakes, sea::Orbit camera,
             const sea::DeckWalker* captain, float rudder) {
     // Chase camera behind the ship's heading (ship stays at the origin; the
     // ocean scrolls past via worldX/worldZ).
@@ -162,17 +158,13 @@ void render(uint16_t viewId, const sea::Ship& ship, const std::vector<sea::Wave>
     bgfx::setViewTransform(viewId, view, proj);
     bgfx::setViewRect(viewId, 0, 0, uint16_t(width), uint16_t(height));
 
-    sky_gpu::render(viewId, kSkyTop, kSkyHorizon, timeSec);
-    // The hull sits at the scene origin; feed the water shader the heading, hull
-    // footprint and speed so it draws a waterline foam ring, bow wave and wake.
-    const float shipSpd = speed > 0.0f ? (speed / 7.0f < 1.0f ? speed / 7.0f : 1.0f) : 0.0f;
+    sky_gpu::render(viewId, timeSec);
     // In isolation the sea is cut out everywhere (a huge land-cut radius) — the
     // call still sets the shared fog/camera uniforms the building shaders read.
     const bool iso = isolating();
     water_gpu::render(viewId, waves, timeSec, eye.x, eye.y, eye.z, worldX, worldZ,
                       iso ? 0.0f : cutWorldX, iso ? 0.0f : cutWorldZ, iso ? 1.0e7f : cutR,
-                      bx::sin(heading), bx::cos(heading),
-                      float(ship.bounds.length) * 0.5f, float(ship.bounds.width) * 0.6f, shipSpd);
+                      windDir, wakes);
     if (!iso) {
         ship_mesh::render(viewId, ship, pose, heading, windDir, sailFullness, timeSec, 0, 0, heelScale,
                           ship_mesh::Colors::Player, !captain, rudder);
@@ -241,7 +233,7 @@ void renderTownScene(uint16_t viewId, const port::Walker& walker,
                     bgfx::getCaps()->homogeneousDepth);
         bgfx::setViewTransform(viewId, view, proj);
         bgfx::setViewRect(viewId, 0, 0, uint16_t(width), uint16_t(height));
-        sky_gpu::render(viewId, kSkyTop, kSkyHorizon, timeSec);
+        sky_gpu::render(viewId, timeSec);
         water_gpu::render(viewId, waves, timeSec, eye.x, eye.y, eye.z, 0, 120, 0, 120, 40);
     }
     renderIsland(viewId, 0, 0);
@@ -372,13 +364,14 @@ void renderBuildScene(uint16_t viewId, const sea::Ship& ship,
 
     // Join the build dock to the seaward end of slip A. Moving the berth
     // east keeps it clear of the lighthouse reef and moored ships.
-    sky_gpu::render(viewId, kSkyTop, kSkyHorizon, timeSec);
+    sky_gpu::render(viewId, timeSec);
     constexpr auto dock = shipyard::dock;
     using shipyard::shoreX;
     using shipyard::shoreZ;
-    // The water cutout fits inside the dock's 23 m half-length.
+    // The yard uses island-local coordinates. Keep the shelf under the island,
+    // including the graded banks beyond the raised dock.
     water_gpu::render(viewId, waves, timeSec, eye.x, eye.y, eye.z, -shoreX, -shoreZ,
-                      dock.x - shoreX, dock.z - shoreZ, 20.0f);
+                      0, 0, 40, -0.90f);
     renderIsland(viewId, shoreX, shoreZ);
     box(dock.x, shipyard::slipTop - 2.4f, dock.z, dock.width, 4.8f, dock.length, 0.56f, 0.43f, 0.28f);
     for (float x : {-23.0f, 23.0f}) {

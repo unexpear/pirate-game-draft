@@ -138,7 +138,8 @@ struct ValidationResult {
 };
 
 struct Wave { double direction, amplitude, wavelength, speed, phase; };
-struct WaterSample { double height, slopeX, slopeZ; };
+// verticalRate is the change in surface height at fixed world XZ, in m/s.
+struct WaterSample { double height, slopeX, slopeZ, verticalRate; };
 
 // How the ship rides the water: vertical offset (heave) plus pitch (nose
 // up/down, about X) and heel (roll, about Z), derived from the wave surface at

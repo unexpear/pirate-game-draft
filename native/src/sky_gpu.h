@@ -8,7 +8,10 @@ namespace sky_gpu {
 void init();
 void shutdown();
 
-// Draw the sky and drifting clouds on `viewId` (drawn behind everything via far depth).
-void render(uint16_t viewId, const float top[3], const float horizon[3], float timeSec);
+inline constexpr float horizon[] = { 0.90f, 0.85f, 0.74f };
+
+// Both passes use the same daylight gradient and drifting cloud lattice.
+void bind(float timeSec);
+void render(uint16_t viewId, float timeSec);
 
 } // namespace sky_gpu

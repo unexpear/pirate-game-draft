@@ -35,7 +35,7 @@ add_library(sea_trial_world STATIC
 )
 target_include_directories(sea_trial_world PUBLIC src)
 set(trial_targets sea_trial_world)
-foreach(name town harbor duel port voyage ribs rigging handling lofting plank paint stability lettering ink
+foreach(name town harbor duel port voyage wave wake ribs rigging handling lofting plank paint stability lettering ink
              layers raster clipboard transform retained overhang alignment group_copy group_save group_edit group_order
              cloth_design editor_draft design_store save_slots
              draft_history history_paint history_transform paint_view retouch selection_mask extra_shapes paint_effects
@@ -99,6 +99,8 @@ add_test(NAME patrol_encounter COMMAND sea_trial_duel_test)
 add_test(NAME model_spine COMMAND sea_trial_selftest)
 add_test(NAME town_layout COMMAND sea_trial_town_test)
 add_test(NAME harbor_navigation COMMAND sea_trial_harbor_test)
+add_test(NAME wave_profile COMMAND sea_trial_wave_test)
+add_test(NAME wake_history COMMAND sea_trial_wake_test)
 
 # --- Milestone 0, part 2: the app window ---
 if(NOT SEA_TRIAL_BUILD_APP)
@@ -213,6 +215,9 @@ sea_trial_shader(FRAGMENT fs_shadow.sc SHADOW_FS_OUT)
 # shaderc's CMake wrapper tracks only the entry file and varying definitions.
 foreach(shader IN ITEMS ${WATER_FS_OUT} ${MESH_FS_OUT} ${TERRAIN_FS_OUT})
     add_custom_command(OUTPUT ${shader} APPEND DEPENDS ${SHADER_SRC}/shadow_filter.sh)
+endforeach()
+foreach(shader IN ITEMS ${WATER_FS_OUT} ${SKY_FS_OUT})
+    add_custom_command(OUTPUT ${shader} APPEND DEPENDS ${SHADER_SRC}/sky_light.sh)
 endforeach()
 target_sources(sea_trial PRIVATE ${TOWN_VS_OUT} ${TOWN_SHADOW_VS_OUT}
                ${PAINT_VS_OUT} ${PAINT_FS_OUT}

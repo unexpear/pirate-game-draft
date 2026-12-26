@@ -22,8 +22,10 @@
 #include "duel.hpp"
 #include "controls.hpp"
 #include "stability.hpp"
+#include "wake.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -366,6 +368,8 @@ int main(int argc, char** argv) {
     sea::Ledger ledger;
     sea::Orbit townCamera, deckCamera;
     sea::Handling handling;
+    std::array<sea::WakeTrail, 2> wakes;
+    auto& [playerWake, patrolWake] = wakes;
     sea::HullProfile activeProfile = sea::bakeHullProfile(ship);
     duel.holdFire = true;
 
@@ -397,6 +401,7 @@ int main(int argc, char** argv) {
         ship = sea::makeShipFromConfig(cfg);
         stability = {};
         speed = heading = worldX = worldZ = timeSec = 0;
+        wakes = {};
         windDir = 1.65f;
         duel = {};
         orders = {};
@@ -420,6 +425,7 @@ int main(int argc, char** argv) {
     auto leaveYard = [&](bool apply) {
         if (apply && (!yard.build.complete() || !refit.launch(cfg, ship, activeProfile))) return;
         if (apply) {
+            playerWake.clear();
             onDeck = false;
             handling = {};
             handling.canvas = sails.tier == 0 ? 0.0f : sails.tier == 1 ? 0.55f : 1.0f;
@@ -429,6 +435,7 @@ int main(int argc, char** argv) {
         buildMode = showPanel = dragging = false;
     };
     auto moor = [&] {
+        wakes = {};
         ashore = true;
         dragging = showPanel = onDeck = false;
         worldX = islandX + sea::Shore::berthX;
@@ -789,6 +796,7 @@ int main(int argc, char** argv) {
         if (weSank) { speed=0; onDeck=false; }
         const sea::Helm player{worldX, worldZ, heading, speed, pose};
         const int prizes = duel.prizes, sunk = duel.sunk;
+        const auto previousPatrol = duel.patrol;
         if (!weSank) duel.update(dt, timeSec, waves, zones, ship, player, orders);
         if (duel.prizes > prizes || duel.sunk > sunk) ledger.victory(duel.prizes > prizes, duel.level);
         orders = {};
@@ -801,6 +809,15 @@ int main(int argc, char** argv) {
         const auto enemyStats = sea::getShipStats(enemy);
         const auto aim = sea::aim(player, patrol, enemy.bounds);
         const bool enemyGone = duel.stage == Stage::Sunk;
+        if (dt > 0) {
+            playerWake.update(timeSec, worldX, worldZ, heading, speed,
+                              float(activeProfile.waterlineLength) * 0.5f, float(activeProfile.waterlineBeam) * 0.5f);
+            // The harbour boundary can stop the patrol even with its sails set.
+            const float travel = std::hypot(patrol.x - previousPatrol.x, patrol.z - previousPatrol.z);
+            const float way = enemyGone ? 0 : std::min(patrol.speed, travel / dt);
+            patrolWake.update(timeSec, patrol.x, patrol.z, patrol.heading, way,
+                              float(duel.profile.waterlineLength) * 0.5f, float(duel.profile.waterlineBeam) * 0.5f);
+        }
         const bool captured = duel.stage == Stage::Captured;
         const bool boarding = duel.stage == Stage::Boarding;
         const bool boardable = !inSafeZone && duel.stage == Stage::Struck && duel.alongside(player);
@@ -1179,7 +1196,9 @@ int main(int argc, char** argv) {
                 view.elevation = std::max(view.elevation, 0.38f);
                 view.zoom = std::max(view.zoom, 1.1f);
             }
-            ship_view::render(kClearView, ship, waves, pose, timeSec, heading, worldX, worldZ, windDir, sailFullness, width, height, 0.0f, islandX, islandZ, kLandCutRadius, speed, view, onDeck ? &deck : nullptr, handling.rudder);
+            ship_view::render(kClearView, ship, waves, pose, timeSec, heading, worldX, worldZ, windDir, sailFullness,
+                              width, height, 0.0f, islandX, islandZ, kLandCutRadius, wakes, view,
+                              onDeck ? &deck : nullptr, handling.rudder);
             if (!iso) drawOtherShips(kClearView, true);
             if (!iso) for (const auto& p : duel.shots) {
                 const float x = float(p.x) - worldX, z = float(p.z) - worldZ;

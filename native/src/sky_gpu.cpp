@@ -64,12 +64,16 @@ void shutdown() {
     if (bgfx::isValid(s_vbh)) { bgfx::destroy(s_vbh); s_vbh = BGFX_INVALID_HANDLE; }
 }
 
-void render(uint16_t viewId, const float top[3], const float horizon[3], float timeSec) {
-    const float t[4] = { top[0], top[1], top[2], timeSec };
+void bind(float timeSec) {
+    const float t[4] = { 0.17f, 0.43f, 0.68f, timeSec };
     const float h[4] = { horizon[0], horizon[1], horizon[2], 1.0f };
     bgfx::setUniform(u_skyTop, t);
     bgfx::setUniform(u_skyHorizon, h);
     bgfx::setTexture(0, s_cloudSampler, s_cloudNoise);
+}
+
+void render(uint16_t viewId, float timeSec) {
+    bind(timeSec);
     bgfx::setVertexBuffer(0, s_vbh);
     // Far-plane depth + LESS test: draws behind everything, order-independent.
     bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS);

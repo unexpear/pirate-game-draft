@@ -2,7 +2,9 @@
 #pragma once
 
 #include "controls.hpp"
+#include "wake.hpp"
 #include <cstdint>
+#include <span>
 #include <vector>
 
 namespace sea { struct DeckWalker; struct Ship; struct Wave; struct FloatPose; struct Piece; }
@@ -29,7 +31,7 @@ void render(uint16_t viewId, const sea::Ship& ship, const std::vector<sea::Wave>
             float worldX, float worldZ, float windDir, float sailFullness,
             int width, int height, float heelScale = 1.0f,
             float cutWorldX = 0.0f, float cutWorldZ = 0.0f, float cutR = 0.0f,
-            float speed = 0.0f, sea::Orbit camera = {},
+            std::span<const sea::WakeTrail> wakes = {}, sea::Orbit camera = {},
             const sea::DeckWalker* captain = nullptr, float rudder = 0);
 
 // Draw a cannonball tracer at scene position (x,y,z) (defaults to our orange).
